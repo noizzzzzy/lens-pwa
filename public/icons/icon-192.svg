@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" fill="none">
+  <defs>
+    <linearGradient id="denseFogBg192" x1="0" y1="0" x2="0" y2="192" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#181B1F"/>
+      <stop offset="100%" stop-color="#13161A"/>
+    </linearGradient>
+
+    <radialGradient id="lampMistHalo192" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E8DFCE" stop-opacity="0.18"/>
+      <stop offset="45%" stop-color="#E8DFCE" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#E8DFCE" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="lampInnerHalo192" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F3ECE0" stop-opacity="0.48"/>
+      <stop offset="50%" stop-color="#F3ECE0" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#F3ECE0" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="starCore192" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#F3ECE0" stop-opacity="1"/>
+      <stop offset="78%" stop-color="#F3ECE0" stop-opacity="1"/>
+      <stop offset="90%" stop-color="#F3ECE0" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#F3ECE0" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="rayH192" x1="90.75" y1="84.75" x2="123.75" y2="84.75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3ECE0" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#F3ECE0" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#F3ECE0" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="rayV192" x1="107.25" y1="71.25" x2="107.25" y2="98.25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3ECE0" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#F3ECE0" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#F3ECE0" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="192" height="192" fill="url(#denseFogBg192)"/>
+
+  <path
+    d="M 147.45 90.6 A 51.75 51.75 0 1 1 120.3 50.3"
+    stroke="#8A929A"
+    stroke-opacity="0.62"
+    stroke-width="2.4"
+    stroke-linecap="round"
+  />
+
+  <circle cx="107.25" cy="84.75" r="42" fill="url(#lampMistHalo192)"/>
+  <circle cx="107.25" cy="84.75" r="17.25" fill="url(#lampInnerHalo192)"/>
+
+  <line x1="90.75" y1="84.75" x2="123.75" y2="84.75" stroke="url(#rayH192)" stroke-width="0.65"/>
+  <line x1="107.25" y1="71.25" x2="107.25" y2="98.25" stroke="url(#rayV192)" stroke-width="0.65"/>
+
+  <circle cx="107.25" cy="84.75" r="4.75" fill="url(#starCore192)"/>
+</svg>
