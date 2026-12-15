@@ -3,12 +3,33 @@ import type {
   DomainId,
   Lang,
   LensCard,
+  MediaType,
   PaceTier,
   PublicSourceKind,
+  RegionMode,
   UserPreferences
 } from '../types/lens';
-import { buildCustomCard, inferDomain } from './localExtractor';
+import { buildCustomCard, inferClusterWithConfidence, inferDomain } from './localExtractor';
 import { detectTextLang, translateCardForLang, translateText } from './translator';
+import {
+  cleanAcademicProse,
+  isAbstractOnlySource,
+  isCompleteLiveCard,
+  isReadableZhOrEn,
+  isTocOrCatalogText,
+  isTruncatedFragment,
+  isValidHttpUrl,
+  TOC_TITLE_RE,
+  trimToSentenceBoundary
+} from './cardQuality';
+
+export {
+  isAbstractOnlySource,
+  isCompleteLiveCard,
+  isReadableZhOrEn,
+  isTocOrCatalogText,
+  trimToSentenceBoundary
+};
 
 const REQUEST_TIMEOUT_MS = 12000;
 const WIKI_LIST_OR_CAT_RE = /^(List of|列表|Category:|分类:|Portal:|Wikipedia:|Template:)/i;
@@ -236,6 +257,8 @@ export function seedSeenPublicCards(cards: LensCard[]): void {
     crossref: 'cr',
     openlibrary: 'ol',
     artic: 'artic',
+    cleveland: 'cma',
+    met: 'met',
     openalex: 'oa',
     gutendex: 'gutendex'
   };
@@ -277,150 +300,8 @@ function stripXmlHtml(raw: string): string {
     .trim();
 }
 
-function isValidHttpUrl(url?: string): url is string {
-  if (!url) return false;
-  return /^https?:\/\/[^\s/$.?#].\S*$/i.test(url.trim());
-}
-
-function isTruncatedFragment(text: string): boolean {
-  const clean = text.trim();
-  if (!clean) return false;
-  return /(\[\.{2,}\]|\(\s*truncated\s*\)|\.{3}|…|……)\s*$/i.test(clean);
-}
-
-/**
- * Preserves intact prose up to 650 chars, or trims cleanly at a sentence boundary without mid-sentence ellipsis.
- */
-export function trimToSentenceBoundary(text: string, maxChars = 520): string {
-  const clean = text.trim();
-  if (!clean) return '';
-  if (clean.length <= Math.max(maxChars, 650)) return clean;
-
-  const head = clean.slice(0, maxChars);
-  const minCut = Math.floor(maxChars * 0.45);
-  const endRe = /[.!?。！？;；](?=\s|$|["'”’）\)])/g;
-  let lastGood = -1;
-  let m: RegExpExecArray | null;
-  while ((m = endRe.exec(head)) !== null) {
-    if (m.index >= minCut) {
-      lastGood = m.index + 1;
-    }
-  }
-  if (lastGood > 0) {
-    return clean.slice(0, lastGood).trim();
-  }
-
-  const tail = clean.slice(maxChars, maxChars + 180);
-  const nextEnd = tail.search(/[.!?。！？;；](?=\s|$|["'”’）\)])/);
-  if (nextEnd >= 0) {
-    return clean.slice(0, maxChars + nextEnd + 1).trim();
-  }
-
-  // Fallback without trailing ellipsis: break cleanly at whitespace or exact boundary
-  const lastSpace = head.lastIndexOf(' ');
-  return (lastSpace > minCut ? head.slice(0, lastSpace) : head).trim();
-}
-
-const EN_STOPWORD_RE = /\b(the|of|and|in|to|for|that|with|this|from|between|which|are|is|an|as)\b/gi;
-const NON_EN_LATIN_RE =
-  /\b(el|la|los|las|del|una|para|con|por|como|sobre|entre|sus|este|esta|dos|das|pelos|pela|uma|não|yang|dan|dari|untuk|dengan|dalam|pada|sebagai|keputusan|strategi|der|die|das|und|mit|für|von|les|des|une|dans|pour|avec|sur)\b/gi;
-
-/**
- * Ensures text is genuinely Chinese or readable English so untranslated third-language snippets are rejected.
- */
-export function isReadableZhOrEn(text: string): boolean {
-  const clean = text.trim();
-  if (!clean) return false;
-  if (detectTextLang(clean) === 'zh') return true;
-
-  const sample = clean.slice(0, 380);
-  const enMatches = sample.match(EN_STOPWORD_RE) ?? [];
-  const otherMatches = sample.match(NON_EN_LATIN_RE) ?? [];
-  if (otherMatches.length >= 2 && otherMatches.length >= enMatches.length) {
-    return false;
-  }
-  return enMatches.length >= 2;
-}
-
-/**
- * Identifies academic abstract-only sources whose full paper lives on an external publisher page.
- */
-export function isAbstractOnlySource(sourceKind?: PublicSourceKind): boolean {
-  return sourceKind === 'doaj' || sourceKind === 'crossref' || sourceKind === 'openalex';
-}
-
-const TOC_TITLE_RE =
-  /(^|[\s/·\-:：(（])(目[录錄]|卷目|[總总]目|Table of Contents|Contents|Index of|List of|Catalog(ue)?)\b/i;
-const TOC_LINE_RE =
-  /^(卷[一二三四五六七八九十百\d]+|第[一二三四五六七八九十百\d]+[卷回章节篇部]|[（(][一二三四五六七八九十\d]+[）)]|Chapter\s+[IVX\d]+|Book\s+[IVX\d]+|Part\s+[IVX\d]+|Section\s+\d+|目[录錄]|Contents|[\d一二三四五六七八九十]+[\.、]\s*\S{1,24})$/i;
-const METADATA_LINE_RE =
-  /^(Author|Authors|Themes|Subjects|Topics|Publisher\s*\/\s*Creator|Public-domain edition|Source|Journal|Venue|Publication|First published|Creator\s*\/\s*Publisher|Date)\s*:/i;
 const WIKISOURCE_FRONTMATTER_RE =
   /\/(目[录錄]|卷目|凡例|序|自序|總目|总目|附[錄录]|Index|Contents|Table of Contents|Preface|Front matter|Title page|Errata|Glossary|Bibliography)\b/i;
-
-/**
- * Detects directory/table-of-contents pages or metadata-only catalog stubs with no real reading content.
- */
-export function isTocOrCatalogText(title: string, text: string): boolean {
-  const cleanTitle = title.trim();
-  const cleanText = text.trim();
-  if (!cleanText) return true;
-  if (TOC_TITLE_RE.test(cleanTitle)) return true;
-
-  const lines = cleanText
-    .split(/\r?\n+/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  // Reject metadata-only catalog stubs (e.g. Author + Themes + download count)
-  const proseAfterMetadata = lines
-    .filter((l) => !METADATA_LINE_RE.test(l) && !/^Public-domain edition\b/i.test(l))
-    .join(' ')
-    .trim();
-  if (proseAfterMetadata.length < 80) return true;
-
-  // Reject Wikisource / index directory pages packed with short chapter titles
-  const tocLineCount = lines.filter((l) => TOC_LINE_RE.test(l)).length;
-  if (tocLineCount >= 4) return true;
-
-  if (lines.length >= 5) {
-    const shortUnpunctuated = lines.filter(
-      (l) => l.length < 34 && !/[。！？.!?]$/.test(l)
-    ).length;
-    if (shortUnpunctuated / lines.length >= 0.6) return true;
-  }
-
-  return false;
-}
-
-/**
- * Checks whether a live public card has a valid source URL, non-truncated body/fullText, and real non-catalog prose.
- */
-export function isCompleteLiveCard(card: LensCard): boolean {
-  if (!card.isLivePublic) return true;
-  if (!isValidHttpUrl(card.sourceUrl)) return false;
-  if (!card.meta?.trim()) return false;
-
-  const fullBody = (card.fullText_en || card.fullText_zh || '').trim();
-  const bodyPrimary = (card.body_zh || '').trim();
-  const bodyAlt = (card.body_en || '').trim();
-  const minLen = card.sourceKind === 'artic' ? 60 : 120;
-  const maxBodyLen = Math.max(bodyPrimary.length, bodyAlt.length, fullBody.length);
-  if (maxBodyLen < minLen) return false;
-
-  // Visual museum cards rely on caption + image rather than long prose
-  if (card.sourceKind !== 'artic') {
-    const checkZh = bodyPrimary ? isTocOrCatalogText(card.title_zh, bodyPrimary) : false;
-    const checkEn = bodyAlt ? isTocOrCatalogText(card.title_en, bodyAlt) : false;
-    if (checkZh || (checkEn && !fullBody)) return false;
-  }
-
-  const hasValidFull = fullBody.length >= 200 && !isTruncatedFragment(fullBody);
-  if (!hasValidFull && (isTruncatedFragment(bodyPrimary) || isTruncatedFragment(bodyAlt))) {
-    return false;
-  }
-  return true;
-}
 
 export function passesNotabilityFilter(
   title: string,
@@ -474,17 +355,99 @@ function chooseDiverseDomain(
   return finalPool[0];
 }
 
+interface MechanismLiveSeed {
+  crossref: string[];
+  openalex: string[];
+  artic: string[];
+  tagZh: string;
+  tagEn: string;
+  reasonZh: string;
+  reasonEn: string;
+}
+
+const MECHANISM_LIVE_SEEDS: Record<ClusterId, MechanismLiveSeed> = {
+  noise: {
+    crossref: ['stochastic resonance threshold noise', 'audio dithering quantization perceptual', 'microtiming musical expressiveness'],
+    openalex: ['stochastic resonance biological sensory', 'dithering quantization signal', 'microtiming groove perception'],
+    artic: ['stipple etching grain texture', 'chiaroscuro atmospheric print'],
+    tagZh: '阈值微扰 · 随机共振',
+    tagEn: 'Threshold Noise Assist',
+    reasonZh: '聚焦“受控微噪如何跨越感知门槛或消除机械断层”的同构机理。',
+    reasonEn: 'Anchored on how controlled micro-noise lifts weak signals or smooths discrete thresholds.'
+  },
+  gravity: {
+    crossref: ['tensegrity passive stability structure', 'catenary arch gravity equilibrium', 'passive dynamic walker inertia'],
+    openalex: ['tensegrity structural equilibrium', 'passive dynamic walking biomechanics', 'frictional self locking mechanism'],
+    artic: ['stone arch bridge cantilever blueprint', 'gothic vault equilibrium drawing'],
+    tagZh: '顺势自锁 · 重力借力',
+    tagEn: 'Passive Structural Lock',
+    reasonZh: '聚焦“借用外部重力或惯性构筑自稳自锁机关”的结构规律。',
+    reasonEn: 'Anchored on harnessing external weight or friction into passive structural stability.'
+  },
+  tension: {
+    crossref: ['narrative suspense delayed closure', 'musical cadence harmonic tension', 'negative space visual figure ground'],
+    openalex: ['musical harmonic expectation tension', 'narrative suspense cognitive attention', 'figure ground visual perception'],
+    artic: ['storm crest drama composition', 'ukiyo-e wave composition shadow'],
+    tagZh: '悬留张力 · 延迟闭合',
+    tagEn: 'Suspended Tension Gap',
+    reasonZh: '聚焦“推迟闭合落点与精细留白以最大化注意力势能”的机制。',
+    reasonEn: 'Anchored on holding unresolved structural gaps to sustain attention and energy.'
+  },
+  resilience: {
+    crossref: ['slime mold network fault tolerance', 'sacrificial layer structural resilience', 'graceful degradation distributed system'],
+    openalex: ['slime mold adaptive network routing', 'graceful degradation distributed fault tolerance', 'modular resilience engineering'],
+    artic: ['stained glass mosaic window medieval', 'ceramic vessel lacquer crack repair'],
+    tagZh: '多径冗余 · 韧性缓冲',
+    tagEn: 'Multi-Path Buffer Resilience',
+    reasonZh: '聚焦“借多路径分流、模块化隔离与缓冲层化解单点冲击”的韧性结构。',
+    reasonEn: 'Anchored on distributing load across redundant paths and compliant buffer layers.'
+  },
+  emergence: {
+    crossref: ['Braess paradox network equilibrium', 'Schelling focal point coordination', 'boids self organizing collective motion'],
+    openalex: ['Braess paradox congestion flow', 'Schelling focal point game theory', 'self organizing swarm collective motion'],
+    artic: ['geometric cellular tessellation pattern', 'arabesque recursive tile motif'],
+    tagZh: '局部反馈 · 自发涌现',
+    tagEn: 'Local Feedback Emergence',
+    reasonZh: '聚焦“无中央总控下由简明局部规则与焦点锚定长出全局秩序”。',
+    reasonEn: 'Anchored on how clean local interaction rules and focal hubs grow macro order.'
+  },
+  perception: {
+    crossref: ['simultaneous lightness contrast illusion', 'Goodhart law metric distortion', 'Gestalt figure ground ambiguity'],
+    openalex: ['simultaneous contrast lightness perception', 'Goodhart law performance metric', 'Gestalt illusion contextual framing'],
+    artic: ['optical illusion trompe loeil perspective', 'luminance contrast shadow study'],
+    tagZh: '参照偏移 · 感知重构',
+    tagEn: 'Contextual Frame Relativity',
+    reasonZh: '聚焦“剥离孤立绝对值，看清背景参照系如何改写表观判断”。',
+    reasonEn: 'Anchored on how reference frames transform perceived truth without altering the center.'
+  }
+};
+
 function buildRotatedSourceOrder(
   domain: CorePublicDomain,
-  prefs?: UserPreferences
+  prefs?: UserPreferences,
+  regionMode: RegionMode = 'cn',
+  paceTier?: PaceTier
 ): PublicSourceKind[] {
-  // Prioritize full-text passages & museum items; exclude metadata-only Gutendex catalog stubs
-  const baseByDomain: PublicSourceKind[] =
-    domain === 'visual' || domain === 'arch'
-      ? ['artic', 'archive', 'wiki', 'wikisource', 'openlibrary', 'openalex', 'doaj', 'crossref']
-      : domain === 'lit' || domain === 'philosophy' || domain === 'history'
-        ? ['wikisource', 'wiki', 'archive', 'openlibrary', 'openalex', 'doaj', 'crossref']
-        : ['wiki', 'wikisource', 'archive', 'artic', 'openlibrary', 'openalex', 'doaj', 'crossref'];
+  let baseByDomain: PublicSourceKind[];
+  if (regionMode === 'cn') {
+    baseByDomain =
+      paceTier === 'easy'
+        ? ['cleveland', 'met', 'artic', 'openalex', 'crossref']
+        : paceTier === 'deep'
+          ? ['openalex', 'crossref', 'cleveland', 'met', 'artic']
+          : domain === 'visual' || domain === 'arch' || domain === 'history'
+            ? ['cleveland', 'met', 'artic', 'openalex', 'crossref']
+            : ['openalex', 'crossref', 'cleveland', 'met', 'artic'];
+  } else {
+    baseByDomain =
+      paceTier === 'easy'
+        ? ['cleveland', 'met', 'artic', 'wiki', 'archive', 'openlibrary', 'crossref']
+        : paceTier === 'deep'
+          ? ['wikisource', 'openalex', 'crossref', 'wiki', 'doaj', 'openlibrary', 'cleveland']
+          : domain === 'visual' || domain === 'arch'
+            ? ['cleveland', 'met', 'artic', 'archive', 'wiki', 'openlibrary', 'openalex', 'doaj', 'crossref']
+            : ['wiki', 'wikisource', 'cleveland', 'met', 'openalex', 'crossref', 'doaj', 'archive', 'openlibrary', 'artic'];
+  }
 
   const recentSet = new Set(recentSources.slice(-2));
   const fresh = baseByDomain.filter((s) => !recentSet.has(s));
@@ -1021,33 +984,38 @@ async function fetchArchivePeriodicalCard(
 
 async function fetchCrossrefCard(
   targetDomain: CorePublicDomain,
-  prefs?: UserPreferences
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
 ): Promise<LensCard | null> {
-  const query = pickRandomItem(DOMAIN_TOPIC_SEEDS[targetDomain].crossrefQuery);
+  const mechSeed = targetCluster ? MECHANISM_LIVE_SEEDS[targetCluster] : undefined;
+  const query = mechSeed
+    ? pickRandomItem(mechSeed.crossref)
+    : pickRandomItem(DOMAIN_TOPIC_SEEDS[targetDomain].crossrefQuery);
   const url = `https://api.crossref.org/works?query=${encodeURIComponent(
     query
-  )}&rows=8&filter=has-abstract:true`;
+  )}&rows=10&filter=has-abstract:true`;
   const payload = await fetchJsonWithTimeout<CrossrefResponse>(url);
   const items = payload?.message?.items ?? [];
   const blocked = prefs?.blockedTerms ?? [];
 
   const valid = items.filter((item) => {
     const title = item.title?.[0]?.trim() ?? '';
-    const abs = item.abstract ? stripXmlHtml(item.abstract) : '';
+    const abs = item.abstract ? cleanAcademicProse(stripXmlHtml(item.abstract)) : '';
     const candidateUrl = item.URL || (item.DOI ? `https://doi.org/${item.DOI}` : undefined);
-    if (!title || abs.length < 220) return false;
+    if (!title || abs.length < 240) return false;
     if (isTruncatedFragment(abs)) return false;
     if (!isReadableZhOrEn(`${title} ${abs}`)) return false;
     if (!isValidHttpUrl(candidateUrl)) return false;
     const key = `cr:${(item.DOI ?? title).toLowerCase()}`;
     if (seenKeys.has(key)) return false;
+    if (!targetCluster && !inferClusterWithConfidence(`${title} ${abs}`).isConfident) return false;
     return passesNotabilityFilter(title, abs, item['container-title']?.[0] ?? '', blocked);
   });
   if (valid.length === 0) return null;
 
   const picked = pickRandomItem(valid);
   const title = picked.title![0].trim();
-  const abs = stripXmlHtml(picked.abstract!);
+  const abs = cleanAcademicProse(stripXmlHtml(picked.abstract!));
   const venue = picked['container-title']?.[0]?.trim() || 'Academic Journal';
   const year = picked.published?.['date-parts']?.[0]?.[0];
   const sourceUrl = picked.URL || (picked.DOI ? `https://doi.org/${picked.DOI}` : undefined);
@@ -1074,9 +1042,14 @@ async function fetchCrossrefCard(
   return buildCustomCard({
     title,
     body: trimToSentenceBoundary(abs, 520),
-    cluster: 'auto',
+    cluster: targetCluster ?? 'auto',
     domain: targetDomain,
-    meta: `Crossref 期刊 · ${venue}${year ? ` · ${year}` : ''}`,
+    mediaType: 'paper',
+    mechanismTagZh: mechSeed?.tagZh,
+    mechanismTagEn: mechSeed?.tagEn,
+    linkReasonZh: mechSeed?.reasonZh,
+    linkReasonEn: mechSeed?.reasonEn,
+    meta: `Crossref 学术论文 · ${venue}${year ? ` · ${year}` : ''}`,
     sourceUrl,
     sourceKind: 'crossref',
     sourceRef: picked.DOI,
@@ -1170,10 +1143,12 @@ async function fetchOpenLibraryCard(
 async function fetchRandomArticCard(
   lang: Lang,
   targetDomain: CorePublicDomain,
-  prefs?: UserPreferences
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
 ): Promise<LensCard | null> {
-  const query = DOMAIN_TOPIC_SEEDS[targetDomain].articQuery;
-  const page = 1 + Math.floor(Math.random() * 6);
+  const mechSeed = targetCluster ? MECHANISM_LIVE_SEEDS[targetCluster] : undefined;
+  const query = mechSeed ? pickRandomItem(mechSeed.artic) : DOMAIN_TOPIC_SEEDS[targetDomain].articQuery;
+  const page = 1 + Math.floor(Math.random() * 5);
   const url = `https://api.artic.edu/api/v1/artworks/search?q=${encodeURIComponent(
     query
   )}&page=${page}&limit=10&fields=id,title,artist_display,date_display,image_id,medium_display,is_public_domain`;
@@ -1185,6 +1160,7 @@ async function fetchRandomArticCard(
     (item) =>
       Boolean(item.title?.trim()) &&
       Boolean(item.image_id?.trim()) &&
+      Boolean(item.medium_display?.trim()) &&
       item.is_public_domain !== false &&
       !seenKeys.has(`artic:${item.id}`) &&
       passesNotabilityFilter(item.title ?? '', item.artist_display ?? '', item.medium_display ?? '', blocked)
@@ -1192,10 +1168,13 @@ async function fetchRandomArticCard(
   if (valid.length === 0) return null;
 
   const picked = pickRandomItem(valid);
-  const artist = picked.artist_display?.trim() || 'Unknown Artist';
+  const artist = picked.artist_display?.trim() || 'Collection Artist';
   const date = picked.date_display?.trim() || '';
   const medium = picked.medium_display?.trim() || '';
-  const body = [artist, date, medium].filter(Boolean).join(' · ');
+  const body =
+    lang === 'zh'
+      ? `作者：${artist}${date ? `（${date}）` : ''}。材质与工艺：${medium}。点开可高清查看并读取博物馆溯源说明，观察构图张力、留白对比或纹样结构。`
+      : `Artist: ${artist}${date ? ` (${date})` : ''}. Medium: ${medium}. Open full card for museum provenance and examine composition tension, contrast, or lattice pattern.`;
   const museumName = lang === 'zh' ? '芝加哥艺术博物馆' : 'Art Institute of Chicago';
   const cardDomain: DomainId = targetDomain === 'arch' || targetDomain === 'history' ? targetDomain : 'visual';
 
@@ -1203,10 +1182,15 @@ async function fetchRandomArticCard(
 
   return buildCustomCard({
     title: picked.title!.trim(),
-    body: body || picked.title!.trim(),
-    cluster: 'auto',
+    body,
+    cluster: targetCluster ?? 'auto',
     domain: cardDomain,
-    meta: `${museumName} · ${date || (lang === 'zh' ? '馆藏' : 'Collection')}`,
+    mediaType: 'museum',
+    mechanismTagZh: mechSeed?.tagZh ?? '馆藏图像 · 形式构造',
+    mechanismTagEn: mechSeed?.tagEn ?? 'Museum Artifact · Formal Structure',
+    linkReasonZh: mechSeed?.reasonZh,
+    linkReasonEn: mechSeed?.reasonEn,
+    meta: `${museumName} · ${date || (lang === 'zh' ? '开放馆藏' : 'Open Collection')}`,
     remoteImageUrl: `https://www.artic.edu/iiif/2/${picked.image_id!.trim()}/full/600,/0/default.jpg`,
     sourceUrl: `https://www.artic.edu/artworks/${picked.id}`,
     sourceKind: 'artic',
@@ -1214,6 +1198,233 @@ async function fetchRandomArticCard(
     isLivePublic: true,
     paceTier: 'easy'
   });
+}
+
+
+interface ClevelandArtwork {
+  id: number;
+  title?: string;
+  creation_date?: string;
+  technique?: string;
+  wall_description?: string;
+  url?: string;
+  creators?: Array<{ description?: string }>;
+  images?: { web?: { url?: string } };
+}
+
+async function fetchClevelandArtCard(
+  lang: Lang,
+  targetDomain: CorePublicDomain,
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
+): Promise<LensCard | null> {
+  const mechSeed = targetCluster ? MECHANISM_LIVE_SEEDS[targetCluster] : undefined;
+  const query = mechSeed ? pickRandomItem(mechSeed.artic) : DOMAIN_TOPIC_SEEDS[targetDomain].articQuery;
+  const skip = Math.floor(Math.random() * 20);
+  const url = `https://openaccess-api.clevelandart.org/api/artworks/?q=${encodeURIComponent(
+    query
+  )}&has_image=1&cc0=1&limit=10&skip=${skip}`;
+  const payload = await fetchJsonWithTimeout<{ data?: ClevelandArtwork[] }>(url);
+  if (!payload?.data) return null;
+  const blocked = prefs?.blockedTerms ?? [];
+
+  const valid = payload.data.filter(
+    (item) =>
+      Boolean(item.title?.trim()) &&
+      Boolean(item.images?.web?.url) &&
+      Boolean(item.wall_description && item.wall_description.trim().length >= 85) &&
+      !seenKeys.has(`cma:${item.id}`) &&
+      passesNotabilityFilter(item.title ?? '', item.wall_description ?? '', item.technique ?? '', blocked)
+  );
+  if (valid.length === 0) return null;
+
+  const picked = pickRandomItem(valid);
+  const artist = picked.creators?.[0]?.description?.trim() || 'Cleveland Collection';
+  const desc = cleanAcademicProse(stripXmlHtml(picked.wall_description!));
+  const museumName = lang === 'zh' ? '克利夫兰艺术博物馆 (CC0)' : 'Cleveland Museum of Art (CC0)';
+  const cardDomain: DomainId = targetDomain === 'arch' || targetDomain === 'history' ? targetDomain : 'visual';
+
+  rememberSeen(`cma:${picked.id}`, cardDomain, 'cleveland');
+
+  return buildCustomCard({
+    title: picked.title!.trim(),
+    body: trimToSentenceBoundary(
+      `${artist}${picked.creation_date ? ` (${picked.creation_date})` : ''} — ${desc}`,
+      520
+    ),
+    cluster: targetCluster ?? 'auto',
+    domain: cardDomain,
+    mediaType: 'museum',
+    mechanismTagZh: mechSeed?.tagZh ?? 'CC0 馆藏 · 形式构造',
+    mechanismTagEn: mechSeed?.tagEn ?? 'CC0 Museum Artifact',
+    linkReasonZh: mechSeed?.reasonZh,
+    linkReasonEn: mechSeed?.reasonEn,
+    meta: `${museumName} · ${picked.creation_date || (lang === 'zh' ? '开放馆藏' : 'Open Access')}`,
+    remoteImageUrl: picked.images!.web!.url,
+    sourceUrl: picked.url || `https://www.clevelandart.org/art/${picked.id}`,
+    sourceKind: 'cleveland',
+    sourceRef: String(picked.id),
+    fullTextEn: `${picked.title}\n${artist} (${picked.creation_date ?? ''})\n${picked.technique ?? ''}\n\n${desc}`,
+    isLivePublic: true,
+    paceTier: 'easy'
+  });
+}
+
+async function searchClevelandArt(query: string, lang: Lang): Promise<LensCard[]> {
+  const url = `https://openaccess-api.clevelandart.org/api/artworks/?q=${encodeURIComponent(
+    query
+  )}&has_image=1&cc0=1&limit=6`;
+  const payload = await fetchJsonWithTimeout<{ data?: ClevelandArtwork[] }>(url);
+  if (!payload?.data) return [];
+
+  const museumName = lang === 'zh' ? '克利夫兰艺术博物馆' : 'Cleveland Museum of Art';
+  const cards: LensCard[] = [];
+  for (const item of payload.data) {
+    const title = item.title?.trim();
+    const imgUrl = item.images?.web?.url;
+    if (!title || !imgUrl) continue;
+    const artist = item.creators?.[0]?.description?.trim() || 'Cleveland Collection';
+    const desc = item.wall_description ? cleanAcademicProse(stripXmlHtml(item.wall_description)) : '';
+    const body = desc
+      ? trimToSentenceBoundary(`${artist} — ${desc}`, 420)
+      : [artist, item.creation_date, item.technique].filter(Boolean).join(' · ');
+
+    cards.push(
+      buildCustomCard({
+        title,
+        body: body || title,
+        cluster: 'auto',
+        domain: 'visual',
+        mediaType: 'museum',
+        meta: `${museumName} · ${item.creation_date || 'CC0'}`,
+        remoteImageUrl: imgUrl,
+        sourceUrl: item.url || `https://www.clevelandart.org/art/${item.id}`,
+        sourceKind: 'cleveland',
+        sourceRef: String(item.id),
+        fullTextEn: desc || body,
+        isLivePublic: true,
+        paceTier: 'easy'
+      })
+    );
+    if (cards.length >= 3) break;
+  }
+  return cards;
+}
+
+interface MetObjectDetail {
+  objectID: number;
+  isPublicDomain?: boolean;
+  primaryImageSmall?: string;
+  title?: string;
+  artistDisplayName?: string;
+  objectDate?: string;
+  medium?: string;
+  department?: string;
+  objectURL?: string;
+}
+
+async function fetchMetMuseumCard(
+  lang: Lang,
+  targetDomain: CorePublicDomain,
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
+): Promise<LensCard | null> {
+  const mechSeed = targetCluster ? MECHANISM_LIVE_SEEDS[targetCluster] : undefined;
+  const query = mechSeed ? pickRandomItem(mechSeed.artic) : DOMAIN_TOPIC_SEEDS[targetDomain].articQuery;
+  const searchUrl = `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=${encodeURIComponent(
+    query
+  )}`;
+  const searchRes = await fetchJsonWithTimeout<{ objectIDs?: number[] }>(searchUrl);
+  const ids = (searchRes?.objectIDs ?? []).filter((id) => !seenKeys.has(`met:${id}`));
+  if (ids.length === 0) return null;
+
+  const sampleIds = [...ids].sort(() => Math.random() - 0.5).slice(0, 4);
+  const blocked = prefs?.blockedTerms ?? [];
+
+  for (const objId of sampleIds) {
+    const obj = await fetchJsonWithTimeout<MetObjectDetail>(
+      `https://collectionapi.metmuseum.org/public/collection/v1/objects/${objId}`
+    );
+    if (!obj || !obj.title?.trim() || !obj.primaryImageSmall?.trim() || obj.isPublicDomain === false) {
+      continue;
+    }
+    const artist = obj.artistDisplayName?.trim() || (obj.department ? `${obj.department} Collection` : 'The Met Collection');
+    const date = obj.objectDate?.trim() || '';
+    const medium = obj.medium?.trim() || '';
+    if (!passesNotabilityFilter(obj.title, artist, medium, blocked)) continue;
+
+    const body =
+      lang === 'zh'
+        ? `创作者/馆部：${artist}${date ? `（${date}）` : ''}。材质工艺：${medium || '开放馆藏文物'}。观察其结构比例、材质肌理与负空间构图张力。`
+        : `Creator / Dept: ${artist}${date ? ` (${date})` : ''}. Medium: ${medium || 'Public-domain artifact'}. Examine structural proportion, surface texture, and negative-space tension.`;
+    const museumName = lang === 'zh' ? '大都会艺术博物馆 (Open Access)' : 'The Metropolitan Museum of Art';
+    const cardDomain: DomainId = targetDomain === 'arch' || targetDomain === 'history' ? targetDomain : 'visual';
+
+    rememberSeen(`met:${obj.objectID}`, cardDomain, 'met');
+
+    return buildCustomCard({
+      title: obj.title.trim(),
+      body,
+      cluster: targetCluster ?? 'auto',
+      domain: cardDomain,
+      mediaType: 'museum',
+      mechanismTagZh: mechSeed?.tagZh ?? '大都会馆藏 · 形式原型',
+      mechanismTagEn: mechSeed?.tagEn ?? 'Met Open Access · Archetype',
+      linkReasonZh: mechSeed?.reasonZh,
+      linkReasonEn: mechSeed?.reasonEn,
+      meta: `${museumName} · ${date || 'Open Access'}`,
+      remoteImageUrl: obj.primaryImageSmall.trim(),
+      sourceUrl: obj.objectURL || `https://www.metmuseum.org/art/collection/search/${obj.objectID}`,
+      sourceKind: 'met',
+      sourceRef: String(obj.objectID),
+      isLivePublic: true,
+      paceTier: 'easy'
+    });
+  }
+  return null;
+}
+
+async function searchMetMuseum(query: string, lang: Lang): Promise<LensCard[]> {
+  const searchUrl = `https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&isPublicDomain=true&q=${encodeURIComponent(
+    query
+  )}`;
+  const searchRes = await fetchJsonWithTimeout<{ objectIDs?: number[] }>(searchUrl);
+  const ids = (searchRes?.objectIDs ?? []).slice(0, 4);
+  if (ids.length === 0) return [];
+
+  const details = await Promise.all(
+    ids.map((id) =>
+      fetchJsonWithTimeout<MetObjectDetail>(
+        `https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`
+      )
+    )
+  );
+
+  const museumName = lang === 'zh' ? '大都会艺术博物馆' : 'The Met Museum';
+  const cards: LensCard[] = [];
+  for (const obj of details) {
+    if (!obj || !obj.title?.trim() || !obj.primaryImageSmall?.trim()) continue;
+    const artist = obj.artistDisplayName?.trim() || obj.department || 'The Met';
+    const body = [artist, obj.objectDate, obj.medium].filter(Boolean).join(' · ');
+    cards.push(
+      buildCustomCard({
+        title: obj.title.trim(),
+        body: body || obj.title.trim(),
+        cluster: 'auto',
+        domain: 'visual',
+        mediaType: 'museum',
+        meta: `${museumName} · ${obj.objectDate || 'Open Access'}`,
+        remoteImageUrl: obj.primaryImageSmall.trim(),
+        sourceUrl: obj.objectURL || `https://www.metmuseum.org/art/collection/search/${obj.objectID}`,
+        sourceKind: 'met',
+        sourceRef: String(obj.objectID),
+        isLivePublic: true,
+        paceTier: 'easy'
+      })
+    );
+    if (cards.length >= 3) break;
+  }
+  return cards;
 }
 
 function reconstructAbstract(index?: Record<string, number[]>): string {
@@ -1232,10 +1443,14 @@ function reconstructAbstract(index?: Record<string, number[]>): string {
 async function fetchRandomOpenAlexCard(
   lang: Lang,
   targetDomain: CorePublicDomain,
-  prefs?: UserPreferences
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
 ): Promise<LensCard | null> {
-  const searchTopic = pickRandomItem(DOMAIN_TOPIC_SEEDS[targetDomain].openAlex);
-  const page = 1 + Math.floor(Math.random() * 5);
+  const mechSeed = targetCluster ? MECHANISM_LIVE_SEEDS[targetCluster] : undefined;
+  const searchTopic = mechSeed
+    ? pickRandomItem(mechSeed.openalex)
+    : pickRandomItem(DOMAIN_TOPIC_SEEDS[targetDomain].openAlex);
+  const page = 1 + Math.floor(Math.random() * 4);
   const url = `https://api.openalex.org/works?search=${encodeURIComponent(
     searchTopic
   )}&filter=has_abstract:true,is_oa:true,cited_by_count:>40&per-page=10&page=${page}&select=id,title,publication_year,cited_by_count,doi,open_access,primary_location,authorships,abstract_inverted_index`;
@@ -1245,7 +1460,7 @@ async function fetchRandomOpenAlexCard(
 
   const valid = payload.results
     .map((w) => {
-      const abs = reconstructAbstract(w.abstract_inverted_index);
+      const abs = cleanAcademicProse(reconstructAbstract(w.abstract_inverted_index));
       const sourceUrl =
         w.open_access?.oa_url ||
         w.primary_location?.landing_page_url ||
@@ -1256,10 +1471,12 @@ async function fetchRandomOpenAlexCard(
     .filter(
       (item) =>
         Boolean(item.work.title?.trim()) &&
-        item.abs.length >= 220 &&
+        item.abs.length >= 240 &&
         !isTruncatedFragment(item.abs) &&
         isReadableZhOrEn(`${item.work.title ?? ''} ${item.abs}`) &&
         isValidHttpUrl(item.sourceUrl) &&
+        (Boolean(targetCluster) ||
+          inferClusterWithConfidence(`${item.work.title ?? ''} ${item.abs}`).isConfident) &&
         !seenKeys.has(`oa:${(item.work.id ?? item.work.title ?? '').toLowerCase()}`) &&
         passesNotabilityFilter(item.work.title ?? '', item.abs, '', blocked)
     );
@@ -1292,15 +1509,20 @@ async function fetchRandomOpenAlexCard(
   return buildCustomCard({
     title,
     body: trimToSentenceBoundary(abs, 520),
-    cluster: 'auto',
+    cluster: targetCluster ?? 'auto',
     domain: targetDomain,
+    mediaType: 'paper',
+    mechanismTagZh: mechSeed?.tagZh,
+    mechanismTagEn: mechSeed?.tagEn,
+    linkReasonZh: mechSeed?.reasonZh,
+    linkReasonEn: mechSeed?.reasonEn,
     meta: `OpenAlex ${lang === 'zh' ? 'OA论文' : 'OA Paper'}${venue ? ` · ${venue}` : ''} · ${work.publication_year ?? ''} · ${work.cited_by_count?.toLocaleString() ?? ''} ${citeLabel}`,
     sourceUrl,
     sourceKind: 'openalex',
     sourceRef: work.id,
     fullTextEn: fullText,
     isLivePublic: true,
-    paceTier: 'stretch'
+    paceTier: 'deep'
   });
 }
 
@@ -1443,13 +1665,25 @@ export interface FetchKnowledgeOptions {
   targetCluster?: ClusterId;
   avoidDomains?: DomainId[];
   preferences?: UserPreferences;
+  regionMode?: RegionMode;
+  paceTier?: PaceTier;
 }
+
+const ALL_CORE_CLUSTERS: ClusterId[] = [
+  'noise',
+  'gravity',
+  'tension',
+  'resilience',
+  'emergence',
+  'perception'
+];
 
 async function fetchFromSource(
   source: PublicSourceKind,
   lang: Lang,
   domain: CorePublicDomain,
-  prefs?: UserPreferences
+  prefs?: UserPreferences,
+  targetCluster?: ClusterId
 ): Promise<LensCard | null> {
   switch (source) {
     case 'wiki':
@@ -1461,13 +1695,17 @@ async function fetchFromSource(
     case 'archive':
       return fetchArchivePeriodicalCard(domain, prefs);
     case 'crossref':
-      return fetchCrossrefCard(domain, prefs);
+      return fetchCrossrefCard(domain, prefs, targetCluster);
     case 'openlibrary':
       return fetchOpenLibraryCard(domain, prefs);
     case 'openalex':
-      return fetchRandomOpenAlexCard(lang, domain, prefs);
+      return fetchRandomOpenAlexCard(lang, domain, prefs, targetCluster);
     case 'artic':
-      return fetchRandomArticCard(lang, domain, prefs);
+      return fetchRandomArticCard(lang, domain, prefs, targetCluster);
+    case 'cleveland':
+      return fetchClevelandArtCard(lang, domain, prefs, targetCluster);
+    case 'met':
+      return fetchMetMuseumCard(lang, domain, prefs, targetCluster);
     case 'gutendex': {
       const books = await searchGutendex(undefined, domain);
       if (books.length === 0) return null;
@@ -1479,21 +1717,30 @@ async function fetchFromSource(
 }
 
 /**
- * Fetches a diverse cross-domain public knowledge card across press, books, journals, and archives, honoring user preferences.
+ * Fetches a diverse cross-domain public knowledge card anchored to real mechanism laws and regional network rules.
  */
 export async function fetchRandomPublicKnowledge(
   lang: Lang,
   opts: FetchKnowledgeOptions = {}
 ): Promise<LensCard | null> {
   try {
+    const region = opts.regionMode ?? (lang === 'zh' ? 'cn' : 'global');
     const chosenDomain = chooseDiverseDomain(opts.targetDomain, opts.avoidDomains, opts.preferences);
-    const sourceOrder = buildRotatedSourceOrder(chosenDomain, opts.preferences);
+    const chosenCluster =
+      opts.targetCluster ?? pickRandomItem(ALL_CORE_CLUSTERS);
+    const sourceOrder = buildRotatedSourceOrder(chosenDomain, opts.preferences, region, opts.paceTier);
 
     for (const source of sourceOrder) {
-      const card = await fetchFromSource(source, lang, chosenDomain, opts.preferences);
+      const card = await fetchFromSource(source, lang, chosenDomain, opts.preferences, chosenCluster);
       if (card && isCompleteLiveCard(card)) {
-        const clustered = opts.targetCluster ? { ...card, cluster: opts.targetCluster } : card;
-        return await translateCardForLang(clustered, lang);
+        const clustered = { ...card, cluster: opts.targetCluster ?? card.cluster };
+        const isMuseum = source === 'artic' || source === 'cleveland' || source === 'met';
+        const enriched: LensCard = {
+          ...clustered,
+          region: clustered.region ?? region,
+          mediaType: clustered.mediaType ?? (isMuseum ? 'museum' : ('paper' as MediaType))
+        };
+        return await translateCardForLang(enriched, lang, region);
       }
     }
     return null;
@@ -1507,7 +1754,8 @@ export async function fetchRandomPublicKnowledge(
  */
 export async function fetchCardFullText(
   card: LensCard,
-  lang: Lang
+  lang: Lang,
+  regionMode: RegionMode = 'cn'
 ): Promise<{ text: string; origText: string; embedUrl?: string; resolvedSourceUrl?: string }> {
   const existingOrig = (card.fullText_en || card.body_en || card.body_zh).trim();
   const cachedFullZh = (card.fullText_zh || '').trim();
@@ -1710,7 +1958,7 @@ export async function fetchCardFullText(
   }
 
   const sliceToTranslate = trimToSentenceBoundary(origText, 3600);
-  const translated = await translateText(sliceToTranslate, srcLang, lang);
+  const translated = await translateText(sliceToTranslate, srcLang, lang, regionMode);
   return {
     text: translated || cachedFullZh || origText,
     origText,
@@ -1722,54 +1970,119 @@ export async function fetchCardFullText(
 /**
  * Searches Wikipedia, Art Institute of Chicago, DOAJ, and Gutendex concurrently with 12s timeouts and translates top matches.
  */
-export async function searchPublicKnowledge(query: string, lang: Lang): Promise<LensCard[]> {
+export async function searchPublicKnowledge(
+  query: string,
+  lang: Lang,
+  regionMode: RegionMode = 'cn'
+): Promise<LensCard[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
 
   try {
-    const [wikiRes, articRes, doajRes, gutendexRes] = await Promise.allSettled([
-      searchWikipedia(trimmed, lang),
-      searchArtInstitute(trimmed, lang),
-      fetchJsonWithTimeout<DoajSearchResponse>(
-        `https://doaj.org/api/search/articles/${encodeURIComponent(trimmed)}?pageSize=6`
-      ).then((payload) => {
-        const list: LensCard[] = [];
-        for (const item of payload?.results ?? []) {
-          const bib = item.bibjson;
-          const t = bib?.title?.trim();
-          const abs = bib?.abstract ? stripXmlHtml(bib.abstract) : '';
-          if (!bib || !t || abs.length < 180) continue;
-          if (isTruncatedFragment(abs)) continue;
-          if (!resolveDoajLanguageOk(bib, t, abs)) continue;
-          const sourceUrl = resolveDoajSourceUrl(item.id, bib);
-          if (!isValidHttpUrl(sourceUrl)) continue;
-          const journal = bib.journal?.title?.trim() || 'DOAJ Journal';
-          const year = bib.year ? ` (${bib.year})` : '';
-          list.push(
-            buildCustomCard({
-              title: t,
-              body: trimToSentenceBoundary(abs, 520),
-              cluster: 'auto',
-              domain: inferDomain(`${t} ${abs}`, 'cognition'),
-              meta: `DOAJ 期刊 · ${journal}${year}`,
-              sourceUrl,
-              sourceKind: 'doaj',
-              sourceRef: item.id,
-              fullTextEn: `Journal: ${journal}${year}\nSource: ${sourceUrl}\n\n${abs}`,
-              isLivePublic: true,
-              paceTier: 'stretch'
-            })
-          );
+    const openAlexTask = fetchJsonWithTimeout<OpenAlexResponse>(
+      `https://api.openalex.org/works?search=${encodeURIComponent(
+        trimmed
+      )}&filter=has_abstract:true,is_oa:true&per-page=6&select=id,title,publication_year,cited_by_count,doi,open_access,primary_location,authorships,abstract_inverted_index`
+    ).then((payload) => {
+      const list: LensCard[] = [];
+      for (const w of payload?.results ?? []) {
+        const title = w.title?.trim();
+        const abs = cleanAcademicProse(reconstructAbstract(w.abstract_inverted_index));
+        const sourceUrl =
+          w.open_access?.oa_url ||
+          w.primary_location?.landing_page_url ||
+          w.doi ||
+          w.id;
+        if (!title || abs.length < 180 || isTruncatedFragment(abs) || !isValidHttpUrl(sourceUrl)) {
+          continue;
         }
-        return list;
-      }),
-      searchGutendex(trimmed)
-    ]);
+        const venue = w.primary_location?.source?.display_name?.trim() || 'OpenAlex OA';
+        list.push(
+          buildCustomCard({
+            title,
+            body: trimToSentenceBoundary(abs, 480),
+            cluster: 'auto',
+            domain: inferDomain(`${title} ${abs}`, 'cognition'),
+            mediaType: 'paper',
+            region: regionMode,
+            meta: `OpenAlex 论文 · ${venue}${w.publication_year ? ` · ${w.publication_year}` : ''}`,
+            sourceUrl,
+            sourceKind: 'openalex',
+            sourceRef: w.id,
+            fullTextEn: `Venue: ${venue}\nSource: ${sourceUrl}\n\n${abs}`,
+            isLivePublic: true,
+            paceTier: 'deep'
+          })
+        );
+      }
+      return list;
+    });
+
+    const clevelandTask = searchClevelandArt(trimmed, lang);
+    const metTask = searchMetMuseum(trimmed, lang);
+    const articTask = searchArtInstitute(trimmed, lang);
+
+    const wikiTask =
+      regionMode === 'global' ? searchWikipedia(trimmed, lang) : Promise.resolve<LensCard[]>([]);
+    const gutendexTask =
+      regionMode === 'global' ? searchGutendex(trimmed) : Promise.resolve<LensCard[]>([]);
+    const doajTask =
+      regionMode === 'global'
+        ? fetchJsonWithTimeout<DoajSearchResponse>(
+            `https://doaj.org/api/search/articles/${encodeURIComponent(trimmed)}?pageSize=5`
+          ).then((payload) => {
+            const list: LensCard[] = [];
+            for (const item of payload?.results ?? []) {
+              const bib = item.bibjson;
+              const t = bib?.title?.trim();
+              const abs = bib?.abstract ? cleanAcademicProse(stripXmlHtml(bib.abstract)) : '';
+              if (!bib || !t || abs.length < 180) continue;
+              if (isTruncatedFragment(abs)) continue;
+              if (!resolveDoajLanguageOk(bib, t, abs)) continue;
+              const sourceUrl = resolveDoajSourceUrl(item.id, bib);
+              if (!isValidHttpUrl(sourceUrl)) continue;
+              const journal = bib.journal?.title?.trim() || 'DOAJ Journal';
+              const year = bib.year ? ` (${bib.year})` : '';
+              list.push(
+                buildCustomCard({
+                  title: t,
+                  body: trimToSentenceBoundary(abs, 520),
+                  cluster: 'auto',
+                  domain: inferDomain(`${t} ${abs}`, 'cognition'),
+                  mediaType: 'paper',
+                  region: 'global',
+                  meta: `DOAJ 期刊 · ${journal}${year}`,
+                  sourceUrl,
+                  sourceKind: 'doaj',
+                  sourceRef: item.id,
+                  fullTextEn: `Journal: ${journal}${year}\nSource: ${sourceUrl}\n\n${abs}`,
+                  isLivePublic: true,
+                  paceTier: 'stretch'
+                })
+              );
+            }
+            return list;
+          })
+        : Promise.resolve<LensCard[]>([]);
+
+    const [oaRes, cmaRes, metRes, articRes, wikiRes, doajRes, gutendexRes] =
+      await Promise.allSettled([
+        openAlexTask,
+        clevelandTask,
+        metTask,
+        articTask,
+        wikiTask,
+        doajTask,
+        gutendexTask
+      ]);
 
     const merged: LensCard[] = [
+      ...(oaRes.status === 'fulfilled' ? oaRes.value : []),
+      ...(cmaRes.status === 'fulfilled' ? cmaRes.value : []),
+      ...(metRes.status === 'fulfilled' ? metRes.value : []),
+      ...(articRes.status === 'fulfilled' ? articRes.value : []),
       ...(wikiRes.status === 'fulfilled' ? wikiRes.value : []),
       ...(doajRes.status === 'fulfilled' ? doajRes.value : []),
-      ...(articRes.status === 'fulfilled' ? articRes.value : []),
       ...(gutendexRes.status === 'fulfilled' ? gutendexRes.value : [])
     ];
 
@@ -1785,7 +2098,7 @@ export async function searchPublicKnowledge(query: string, lang: Lang): Promise<
     });
 
     const headTranslated = await Promise.all(
-      deduped.slice(0, 6).map((card) => translateCardForLang(card, lang))
+      deduped.slice(0, 6).map((card) => translateCardForLang(card, lang, regionMode))
     );
     return [...headTranslated, ...deduped.slice(6)];
   } catch {

@@ -1,12 +1,16 @@
-import React, { useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   ArrowRight,
+  ArrowUpFromLine,
   Bookmark,
   BookOpen,
   Check,
+  Cloud,
   Copy,
   Download,
   FileJson,
+  FolderSync,
   Trash2,
   Upload
 } from 'lucide-react';
@@ -14,7 +18,23 @@ import type { Lang, LensCard, PersistedVault, SparkNote, ThemeMode } from '../ty
 import { I18N } from '../data/i18n';
 import type { AudioDemoKey } from '../services/audioEngine';
 import { exportVaultJson, parseVaultJson } from '../services/storage';
-import { SensoryDemos } from './SensoryDemos';
+import {
+  getBoundBackupFileName,
+  getLastBackupAt,
+  loadWebDavConfig,
+  pickAutoBackupFile,
+  pullVaultFromWebDav,
+  pushVaultToWebDav,
+  saveWebDavConfig,
+  supportsLocalFileBackup,
+  unbindAutoBackupFile,
+  writeToBoundBackupFile,
+  type WebDavConfig
+} from '../services/sync';
+
+const SensoryDemos = lazy(() =>
+  import('./SensoryDemos').then((m) => ({ default: m.SensoryDemos }))
+);
 
 export interface SparksViewProps {
   lang: Lang;
@@ -83,6 +103,81 @@ export const SparksView: React.FC<SparksViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [copied, setCopied] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [davCfg, setDavCfg] = useState<WebDavConfig>(() => loadWebDavConfig());
+  const [boundFileName, setBoundFileName] = useState<string | null>(null);
+  const [lastBackupAt, setLastBackupAtState] = useState<number | null>(() => getLastBackupAt());
+  const [syncBusy, setSyncBusy] = useState(false);
+  const canBindLocalFile = supportsLocalFileBackup();
+
+  useEffect(() => {
+    void getBoundBackupFileName().then((name) => setBoundFileName(name));
+  }, []);
+
+  const refreshLastBackup = () => setLastBackupAtState(getLastBackupAt());
+
+  const handleBindLocalFile = async () => {
+    try {
+      const res = await pickAutoBackupFile(vaultSnapshot);
+      if (res) {
+        setBoundFileName(res.name);
+        refreshLastBackup();
+        setStatusMsg(`${t.sparks.localFileSaved} (${res.name})`);
+      }
+    } catch {
+      // User cancelled picker
+    }
+  };
+
+  const handleWriteBoundFileNow = async () => {
+    setSyncBusy(true);
+    const ok = await writeToBoundBackupFile(vaultSnapshot, true);
+    setSyncBusy(false);
+    if (ok) {
+      refreshLastBackup();
+      setStatusMsg(t.sparks.localFileSaved);
+    }
+  };
+
+  const handleUnbindFile = async () => {
+    await unbindAutoBackupFile();
+    setBoundFileName(null);
+  };
+
+  const updateDavCfg = (patch: Partial<WebDavConfig>) => {
+    setDavCfg((prev) => {
+      const next = { ...prev, ...patch };
+      saveWebDavConfig(next);
+      return next;
+    });
+  };
+
+  const handlePushWebDav = async () => {
+    setSyncBusy(true);
+    saveWebDavConfig(davCfg);
+    const res = await pushVaultToWebDav(davCfg, vaultSnapshot);
+    setSyncBusy(false);
+    if (res.ok) {
+      refreshLastBackup();
+      setStatusMsg(t.sparks.webdavPushOk);
+    } else {
+      setStatusMsg(res.corsBlocked ? t.sparks.webdavCorsHint : `${t.sparks.webdavCorsHint} (${res.error ?? ''})`);
+    }
+  };
+
+  const handlePullWebDav = async () => {
+    setSyncBusy(true);
+    saveWebDavConfig(davCfg);
+    const res = await pullVaultFromWebDav(davCfg, vaultSnapshot);
+    setSyncBusy(false);
+    if (res.ok && res.merged) {
+      refreshLastBackup();
+      onImportVault(res.merged);
+      setStatusMsg(t.sparks.webdavPullOk);
+    } else {
+      setStatusMsg(res.corsBlocked ? t.sparks.webdavCorsHint : `${t.sparks.webdavCorsHint} (${res.error ?? ''})`);
+    }
+  };
 
   const savedCards = savedSparks
     .map((id) => cardsMap[id])
@@ -205,6 +300,18 @@ export const SparksView: React.FC<SparksViewProps> = ({
             <Upload className="w-3.5 h-3.5" />
             <span>{t.sparks.importJson}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setSyncOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+              syncOpen || boundFileName || davCfg.autoSync
+                ? 'lens-accent-box text-[var(--primary)] border-[var(--primary)]'
+                : 'lens-pill text-[var(--fg)] hover:border-[var(--primary)]'
+            }`}
+          >
+            <Cloud className="w-3.5 h-3.5" />
+            <span>{t.sparks.syncBtn}</span>
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -214,6 +321,129 @@ export const SparksView: React.FC<SparksViewProps> = ({
           />
         </div>
       </div>
+
+      {syncOpen && (
+        <section className="rounded-xl border lens-surface p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--glass-border)] pb-2.5">
+            <h3 className="text-sm font-semibold text-[var(--fg)]">{t.sparks.syncTitle}</h3>
+            <span className="text-xs mono-num text-[var(--muted)]">
+              {t.sparks.lastBackup}:{' '}
+              {lastBackupAt ? new Date(lastBackupAt).toLocaleString() : t.sparks.neverBackedUp}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Local File Auto-Backup (File System Access API) */}
+            {canBindLocalFile && (
+              <div className="rounded-lg border border-[var(--glass-border)] lens-inset p-3.5 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--primary)]">
+                  <FolderSync className="w-4 h-4" />
+                  <span>{t.sparks.localFileTitle}</span>
+                </div>
+                <p className="text-xs text-[var(--muted)] leading-relaxed">{t.sparks.localFileDesc}</p>
+                {boundFileName ? (
+                  <div className="space-y-2">
+                    <div className="text-xs text-[var(--fg)] mono-num">
+                      {t.sparks.localFileBound}: {boundFileName}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={handleWriteBoundFileNow}
+                        className="px-2.5 py-1.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-fg)] cursor-pointer disabled:opacity-50"
+                      >
+                        {t.sparks.writeNowBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleUnbindFile}
+                        className="px-2.5 py-1.5 rounded-md text-xs border lens-pill text-[var(--muted)] hover:text-[var(--error)] cursor-pointer"
+                      >
+                        {t.sparks.unbindFileBtn}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleBindLocalFile}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium lens-accent-box border text-[var(--primary)] hover:border-[var(--primary)] cursor-pointer"
+                  >
+                    <FolderSync className="w-3.5 h-3.5" />
+                    <span>{t.sparks.bindFileBtn}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* WebDAV Cloud Sync */}
+            <div
+              className={`rounded-lg border border-[var(--glass-border)] lens-inset p-3.5 space-y-2.5 ${
+                canBindLocalFile ? '' : 'md:col-span-2'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--primary)]">
+                <Cloud className="w-4 h-4" />
+                <span>{t.sparks.webdavTitle}</span>
+              </div>
+              <input
+                type="url"
+                value={davCfg.url}
+                onChange={(e) => updateDavCfg({ url: e.target.value })}
+                placeholder={t.sparks.webdavUrlPh}
+                className="w-full rounded-md border border-[var(--glass-border)] bg-[var(--content)] px-2.5 py-1.5 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--primary)]"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={davCfg.username}
+                  onChange={(e) => updateDavCfg({ username: e.target.value })}
+                  placeholder={t.sparks.webdavUserPh}
+                  className="w-full rounded-md border border-[var(--glass-border)] bg-[var(--content)] px-2.5 py-1.5 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--primary)]"
+                />
+                <input
+                  type="password"
+                  value={davCfg.password}
+                  onChange={(e) => updateDavCfg({ password: e.target.value })}
+                  placeholder={t.sparks.webdavPassPh}
+                  className="w-full rounded-md border border-[var(--glass-border)] bg-[var(--content)] px-2.5 py-1.5 text-xs text-[var(--fg)] focus:outline-none focus:border-[var(--primary)]"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={davCfg.autoSync}
+                    onChange={(e) => updateDavCfg({ autoSync: e.target.checked })}
+                  />
+                  <span>{t.sparks.webdavAuto}</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={syncBusy || !davCfg.url.trim()}
+                    onClick={handlePushWebDav}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium lens-pill border text-[var(--fg)] hover:border-[var(--primary)] disabled:opacity-45 cursor-pointer"
+                  >
+                    <ArrowUpFromLine className="w-3.5 h-3.5" />
+                    <span>{t.sparks.webdavPush}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncBusy || !davCfg.url.trim()}
+                    onClick={handlePullWebDav}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-fg)] disabled:opacity-45 cursor-pointer"
+                  >
+                    <ArrowDownToLine className="w-3.5 h-3.5" />
+                    <span>{t.sparks.webdavPull}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {statusMsg && (
         <div className="rounded-lg border lens-accent-box px-3 py-2 text-xs font-medium text-[var(--primary)]">
@@ -307,20 +537,30 @@ export const SparksView: React.FC<SparksViewProps> = ({
                 <h3 className="text-base font-semibold text-[var(--fg)] leading-snug">{title}</h3>
                 <p className="text-xs leading-relaxed text-[var(--muted)]">{body}</p>
 
-                <SensoryDemos
-                  card={card}
-                  lang={lang}
-                  theme={theme}
-                  grainLevel={grainLevel}
-                  onGrainChange={onGrainChange}
-                  bridgeLoad={bridgeLoad}
-                  onBridgeLoadChange={onBridgeLoadChange}
-                  slimeStage={slimeStage}
-                  onSlimeStageChange={onSlimeStageChange}
-                  activeAudio={activeAudio}
-                  onPlayDemo={onPlayDemo}
-                  onPlayLocalAudio={onPlayLocalAudio}
-                />
+                {(card.diagram ||
+                  card.audioDemo ||
+                  card.canvasDemo ||
+                  card.bridgeDemo ||
+                  card.slimeDemo ||
+                  card.localAudioUrl ||
+                  (card.swatches && card.swatches.length > 0)) && (
+                  <Suspense fallback={null}>
+                    <SensoryDemos
+                      card={card}
+                      lang={lang}
+                      theme={theme}
+                      grainLevel={grainLevel}
+                      onGrainChange={onGrainChange}
+                      bridgeLoad={bridgeLoad}
+                      onBridgeLoadChange={onBridgeLoadChange}
+                      slimeStage={slimeStage}
+                      onSlimeStageChange={onSlimeStageChange}
+                      activeAudio={activeAudio}
+                      onPlayDemo={onPlayDemo}
+                      onPlayLocalAudio={onPlayLocalAudio}
+                    />
+                  </Suspense>
+                )}
 
                 {steal && (
                   <div className="rounded-lg lens-accent-box border px-3 py-2 text-xs text-[var(--fg)]">

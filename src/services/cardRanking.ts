@@ -2,7 +2,9 @@ import type {
   CardViewStats,
   DomainId,
   LensCard,
+  MediaType,
   PaceTier,
+  RegionMode,
   UserPreferences
 } from '../types/lens';
 
@@ -12,6 +14,8 @@ export interface CardWeightOptions {
   preferences: UserPreferences;
   now: number;
   isAvoided?: boolean;
+  preferredPaceTier?: PaceTier;
+  regionMode?: RegionMode;
   paceTier?: PaceTier;
   currentCard?: LensCard;
   recentDomains?: DomainId[];
@@ -22,7 +26,10 @@ export interface WeightedGridBatchOptions {
   exploredIds: string[];
   preferences: UserPreferences;
   avoidIds?: string[];
+  hardExcludeIds?: string[];
   pinFirstId?: string;
+  preferredPaceTier?: PaceTier;
+  regionMode?: RegionMode;
   limit?: number;
   now?: number;
 }
@@ -47,7 +54,7 @@ export function getEffectiveViewStats(
 }
 
 /**
- * Computes sampling weight for a card using view-frequency decay, recency cooldown, and preferences.
+ * Computes sampling weight using view-frequency decay, depth tier differentiation, region accessibility, and diversity.
  */
 export function computeCardWeight(card: LensCard, opts: CardWeightOptions): number {
   const stats = getEffectiveViewStats(card.id, opts.cardViews, opts.exploredSet);
@@ -79,11 +86,58 @@ export function computeCardWeight(card: LensCard, opts: CardWeightOptions): numb
   weight *= Math.min(1.6, 1 + domainBoost * 0.15);
 
   if ((card.isCustom || card.isLivePublic) && stats.views === 0 && stats.seenInGrid === 0) {
-    weight *= 2.0;
+    weight *= 1.8;
   }
 
-  if (opts.paceTier) {
-    weight *= card.paceTier === opts.paceTier ? 1.45 : 0.9;
+  // Distinct depth weighting between Shallow (easy), Stretch (stretch), and Deep (deep)
+  const activeDepth = opts.preferredPaceTier ?? opts.paceTier;
+  if (activeDepth === 'easy') {
+    if (card.paceTier === 'easy') weight *= 6.5;
+    else if (card.paceTier === 'stretch') weight *= 0.85;
+    else weight *= 0.12;
+
+    if (
+      card.mediaType === 'painting' ||
+      card.mediaType === 'music' ||
+      card.mediaType === 'museum' ||
+      card.mediaType === 'video' ||
+      card.diagram ||
+      card.audioDemo ||
+      card.canvasDemo
+    ) {
+      weight *= 1.4;
+    }
+  } else if (activeDepth === 'stretch') {
+    if (card.paceTier === 'stretch') weight *= 6.5;
+    else if (card.paceTier === 'deep') weight *= 0.85;
+    else weight *= 0.6;
+
+    if (card.mechanismTag_zh || card.role === 'cross') {
+      weight *= 1.3;
+    }
+  } else if (activeDepth === 'deep') {
+    if (card.paceTier === 'deep') weight *= 6.5;
+    else if (card.paceTier === 'stretch') weight *= 0.85;
+    else weight *= 0.12;
+
+    if (
+      card.mediaType === 'paper' ||
+      card.mediaType === 'book' ||
+      card.mediaType === 'column' ||
+      card.role === 'counter'
+    ) {
+      weight *= 1.45;
+    }
+  }
+
+  // Regional accessibility preference
+  if (opts.regionMode === 'cn') {
+    if (card.region === 'cn') weight *= 2.1;
+    else if (!card.region) weight *= 1.3;
+    else weight *= 0.55;
+  } else if (opts.regionMode === 'global') {
+    if (card.region === 'global') weight *= 1.5;
+    else weight *= 1.0;
   }
 
   if (opts.currentCard) {
@@ -121,31 +175,55 @@ export function pickWeightedOne<T>(candidates: T[], weightFn: (item: T) => numbe
   return candidates[candidates.length - 1];
 }
 
-function interleaveSmallPoolByDomain(items: LensCard[]): LensCard[] {
-  const buckets = new Map<DomainId, LensCard[]>();
-  for (const item of items) {
-    const arr = buckets.get(item.domain) ?? [];
-    arr.push(item);
-    buckets.set(item.domain, arr);
+function drawWeightedWithoutReplacement(
+  working: LensCard[],
+  count: number,
+  opts: WeightedGridBatchOptions,
+  exploredSet: Set<string>,
+  avoidSet: Set<string>,
+  now: number,
+  existingPicked: LensCard[]
+): LensCard[] {
+  const picked: LensCard[] = [];
+  const domainCounts: Partial<Record<DomainId, number>> = {};
+  const mediaCounts: Partial<Record<MediaType, number>> = {};
+  for (const prev of existingPicked) {
+    domainCounts[prev.domain] = (domainCounts[prev.domain] ?? 0) + 1;
+    if (prev.mediaType) mediaCounts[prev.mediaType] = (mediaCounts[prev.mediaType] ?? 0) + 1;
   }
-  const queues = Array.from(buckets.values());
-  const out: LensCard[] = [];
-  let added = true;
-  while (added) {
-    added = false;
-    for (const q of queues) {
-      const next = q.shift();
-      if (next) {
-        out.push(next);
-        added = true;
-      }
+
+  const domainDupDecay = opts.preferredPaceTier === 'stretch' ? 0.06 : 0.16;
+
+  while (picked.length < count && working.length > 0) {
+    const chosen = pickWeightedOne(working, (c) => {
+      const base = computeCardWeight(c, {
+        cardViews: opts.cardViews,
+        exploredSet,
+        preferences: opts.preferences,
+        preferredPaceTier: opts.preferredPaceTier,
+        regionMode: opts.regionMode,
+        now,
+        isAvoided: avoidSet.has(c.id)
+      });
+      const dupCount = domainCounts[c.domain] ?? 0;
+      const mediaDup = c.mediaType ? (mediaCounts[c.mediaType] ?? 0) : 0;
+      return base * Math.pow(domainDupDecay, dupCount) * Math.pow(0.45, mediaDup);
+    });
+    if (!chosen) break;
+    picked.push(chosen);
+    domainCounts[chosen.domain] = (domainCounts[chosen.domain] ?? 0) + 1;
+    if (chosen.mediaType) {
+      mediaCounts[chosen.mediaType] = (mediaCounts[chosen.mediaType] ?? 0) + 1;
     }
+    const idx = working.findIndex((x) => x.id === chosen.id);
+    if (idx >= 0) working.splice(idx, 1);
   }
-  return out;
+
+  return picked;
 }
 
 /**
- * Picks up to `limit` cards for the Discovery grid, favoring unseen cards and domain diversity.
+ * Picks up to `limit` cards for the Discovery grid, supporting full-page refresh via hardExcludeIds.
  */
 export function pickWeightedGridBatch(
   pool: LensCard[],
@@ -157,50 +235,77 @@ export function pickWeightedGridBatch(
   const now = opts.now ?? Date.now();
   const exploredSet = new Set(opts.exploredIds);
   const avoidSet = new Set(opts.avoidIds ?? []);
+  const hardSet = new Set(opts.hardExcludeIds ?? []);
 
   const pinCard = opts.pinFirstId ? pool.find((c) => c.id === opts.pinFirstId) : undefined;
   const remaining = pinCard ? pool.filter((c) => c.id !== pinCard.id) : [...pool];
 
   if (pool.length <= limit) {
     const sorted = [...remaining].sort((a, b) => {
-      const sa = getEffectiveViewStats(a.id, opts.cardViews, exploredSet);
-      const sb = getEffectiveViewStats(b.id, opts.cardViews, exploredSet);
-      const expA = sa.views * 1.5 + sa.seenInGrid * 0.45;
-      const expB = sb.views * 1.5 + sb.seenInGrid * 0.45;
-      if (Math.abs(expA - expB) > 0.001) return expA - expB;
-      return sa.lastSeenAt - sb.lastSeenAt;
-    });
-    const interleaved = interleaveSmallPoolByDomain(sorted);
-    return pinCard ? [pinCard, ...interleaved] : interleaved;
-  }
-
-  const picked: LensCard[] = [];
-  const domainCounts: Partial<Record<DomainId, number>> = {};
-
-  if (pinCard) {
-    picked.push(pinCard);
-    domainCounts[pinCard.domain] = 1;
-  }
-
-  const working = [...remaining];
-  while (picked.length < limit && working.length > 0) {
-    const chosen = pickWeightedOne(working, (c) => {
-      const base = computeCardWeight(c, {
+      const wa = computeCardWeight(a, {
         cardViews: opts.cardViews,
         exploredSet,
         preferences: opts.preferences,
+        preferredPaceTier: opts.preferredPaceTier,
+        regionMode: opts.regionMode,
         now,
-        isAvoided: avoidSet.has(c.id)
+        isAvoided: hardSet.has(a.id) || avoidSet.has(a.id)
       });
-      const dupCount = domainCounts[c.domain] ?? 0;
-      return base * Math.pow(0.18, dupCount);
+      const wb = computeCardWeight(b, {
+        cardViews: opts.cardViews,
+        exploredSet,
+        preferences: opts.preferences,
+        preferredPaceTier: opts.preferredPaceTier,
+        regionMode: opts.regionMode,
+        now,
+        isAvoided: hardSet.has(b.id) || avoidSet.has(b.id)
+      });
+      return wb - wa;
     });
-    if (!chosen) break;
-    picked.push(chosen);
-    domainCounts[chosen.domain] = (domainCounts[chosen.domain] ?? 0) + 1;
-    const idx = working.findIndex((x) => x.id === chosen.id);
-    if (idx >= 0) working.splice(idx, 1);
+    return pinCard ? [pinCard, ...sorted] : sorted;
   }
 
-  return picked;
+  const picked: LensCard[] = pinCard ? [pinCard] : [];
+  const needed = limit - picked.length;
+
+  // Prefer cards strictly outside hardExcludeIds first for true full-page refresh
+  const nonExcluded = remaining.filter((c) => !hardSet.has(c.id));
+  if (nonExcluded.length >= needed) {
+    const drawn = drawWeightedWithoutReplacement(
+      [...nonExcluded],
+      needed,
+      opts,
+      exploredSet,
+      avoidSet,
+      now,
+      picked
+    );
+    return [...picked, ...drawn];
+  }
+
+  const firstPass = drawWeightedWithoutReplacement(
+    [...nonExcluded],
+    nonExcluded.length,
+    opts,
+    exploredSet,
+    avoidSet,
+    now,
+    picked
+  );
+  const combined = [...picked, ...firstPass];
+  const stillNeeded = limit - combined.length;
+  if (stillNeeded <= 0) return combined;
+
+  const pickedIds = new Set(combined.map((c) => c.id));
+  const fallbackExcluded = remaining.filter((c) => !pickedIds.has(c.id));
+  const secondPass = drawWeightedWithoutReplacement(
+    fallbackExcluded,
+    stillNeeded,
+    opts,
+    exploredSet,
+    avoidSet,
+    now,
+    combined
+  );
+  return [...combined, ...secondPass];
 }

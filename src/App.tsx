@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Compass,
@@ -18,34 +18,36 @@ import type {
   LinkKind,
   PaceTier,
   PersistedVault,
+  RegionMode,
   SpaceId
 } from './types/lens';
 import { I18N } from './data/i18n';
 import { SEED_CARDS } from './data/seedMechanisms';
+import { CURATED_ATLAS_CARDS } from './data/curatedAtlas';
+import { deriveFromExistingCard } from './services/localExtractor';
 import {
   clearVault,
   DEFAULT_VAULT,
   loadVault,
   saveVault
 } from './services/storage';
-import {
-  playLocalAudioUrl,
-  playSensoryDemo,
-  stopAllAudio,
-  type AudioDemoKey
-} from './services/audioEngine';
-import {
-  fetchRandomPublicKnowledge,
-  isCompleteLiveCard,
-  seedSeenPublicCards
-} from './services/publicKnowledge';
+import type { AudioDemoKey } from './services/audioEngine';
+import { isCompleteLiveCard } from './services/cardQuality';
 import { computeCardWeight, pickWeightedGridBatch, pickWeightedOne } from './services/cardRanking';
-import { needsTranslation, translateCardForLang } from './services/translator';
 import { ExploreView } from './components/ExploreView';
-import { MechanismMapView } from './components/MechanismMapView';
-import { SparksView } from './components/SparksView';
-import { CommandCaptureModal } from './components/CommandCaptureModal';
-import { FullTextReaderModal } from './components/FullTextReaderModal';
+
+const MechanismMapView = lazy(() =>
+  import('./components/MechanismMapView').then((m) => ({ default: m.MechanismMapView }))
+);
+const SparksView = lazy(() =>
+  import('./components/SparksView').then((m) => ({ default: m.SparksView }))
+);
+const CommandCaptureModal = lazy(() =>
+  import('./components/CommandCaptureModal').then((m) => ({ default: m.CommandCaptureModal }))
+);
+const FullTextReaderModal = lazy(() =>
+  import('./components/FullTextReaderModal').then((m) => ({ default: m.FullTextReaderModal }))
+);
 
 function getPaceTier(pace: number): PaceTier {
   if (pace < 0.33) return 'easy';
@@ -54,7 +56,7 @@ function getPaceTier(pace: number): PaceTier {
 }
 
 function buildCardsMap(customCards: LensCard[]): Record<string, LensCard> {
-  const map: Record<string, LensCard> = { ...SEED_CARDS };
+  const map: Record<string, LensCard> = { ...SEED_CARDS, ...CURATED_ATLAS_CARDS };
   for (const c of customCards) {
     map[c.id] = c;
   }
@@ -99,11 +101,14 @@ export default function App() {
   const [clusterFilter, setClusterFilter] = useState<ClusterId | 'all' | 'custom'>('all');
   const [domainFilter, setDomainFilter] = useState<DomainId | 'all'>('all');
   const [showBookmarksOnly, setShowBookmarksOnly] = useState(false);
+  const [gridBatchTick, setGridBatchTick] = useState(0);
   const [gridBatchIds, setGridBatchIds] = useState<string[]>(() =>
-    pickWeightedGridBatch(Object.values(SEED_CARDS), {
+    pickWeightedGridBatch(Object.values({ ...SEED_CARDS, ...CURATED_ATLAS_CARDS }), {
       cardViews: DEFAULT_VAULT.cardViews,
       exploredIds: DEFAULT_VAULT.exploredIds,
       preferences: DEFAULT_VAULT.preferences,
+      preferredPaceTier: getPaceTier(DEFAULT_VAULT.pace),
+      regionMode: DEFAULT_VAULT.regionMode,
       limit: 10
     }).map((c) => c.id)
   );
@@ -124,6 +129,7 @@ export default function App() {
   const translateTrackRef = useRef<Set<string>>(new Set());
   const recentIdsRef = useRef<string[]>(['crayfish']);
   const recentDomainsRef = useRef<DomainId[]>(['bio']);
+  const recentBatchIdsRef = useRef<string[]>([]);
 
   // Overlays & Dismiss Toast
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -137,6 +143,7 @@ export default function App() {
     sourceKind?: string;
   } | null>(null);
   const dismissTimerRef = useRef<number | null>(null);
+  const skipNextAutoSyncRef = useRef(false);
 
   // Load IndexedDB vault on mount and prune incomplete/broken cached live cards
   useEffect(() => {
@@ -153,7 +160,11 @@ export default function App() {
           ? loaded
           : { ...loaded, customCards: cleanedCustom };
 
-      seedSeenPublicCards(normalizedLoaded.customCards);
+      if (normalizedLoaded.customCards.some((c) => c.isLivePublic)) {
+        void import('./services/publicKnowledge').then(({ seedSeenPublicCards }) => {
+          if (active) seedSeenPublicCards(normalizedLoaded.customCards);
+        });
+      }
       const loadedMap = buildCardsMap(normalizedLoaded.customCards);
       const initialPool = filterPoolForGrid(loadedMap, {
         dismissedIds: normalizedLoaded.dismissedIds,
@@ -168,6 +179,8 @@ export default function App() {
           cardViews: normalizedLoaded.cardViews,
           exploredIds: normalizedLoaded.exploredIds,
           preferences: normalizedLoaded.preferences,
+          preferredPaceTier: getPaceTier(normalizedLoaded.pace),
+          regionMode: normalizedLoaded.regionMode,
           limit: 10
         }).map((c) => c.id)
       );
@@ -189,66 +202,92 @@ export default function App() {
     void saveVault(vault);
   }, [vault, hydrated]);
 
+  // Debounced automatic backup to bound local cloud-drive file or WebDAV (when enabled)
+  useEffect(() => {
+    if (!hydrated) return;
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void import('./services/sync').then(
+        async ({ loadWebDavConfig, pushVaultToWebDav, writeToBoundBackupFile }) => {
+          await writeToBoundBackupFile(vault, false);
+          const cfg = loadWebDavConfig();
+          if (cfg.autoSync && cfg.url.trim()) {
+            await pushVaultToWebDav(cfg, vault);
+          }
+        }
+      );
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [vault, hydrated]);
+
   // Automatically translate live public cards (including persisted cards & bilingual mode)
   useEffect(() => {
     if (!hydrated) return;
+    const liveCards = vault.customCards.filter((c) => c.isLivePublic);
+    if (liveCards.length === 0) return;
+
     const neededLangs: Lang[] = bilingual
       ? [vault.lang, vault.lang === 'zh' ? 'en' : 'zh']
       : [vault.lang];
 
-    const tasks: Array<{ card: LensCard; targetLang: Lang; key: string }> = [];
-    for (const card of vault.customCards) {
-      if (!card.isLivePublic) continue;
-      for (const targetLang of neededLangs) {
-        const key = `${card.id}:${targetLang}`;
-        if (!translateTrackRef.current.has(key) && needsTranslation(card, targetLang)) {
-          tasks.push({ card, targetLang, key });
-        }
-      }
-      if (tasks.length >= 4) break;
-    }
-
-    if (tasks.length === 0) return;
-
     let active = true;
-    for (const item of tasks) {
-      translateTrackRef.current.add(item.key);
-    }
-
-    void Promise.all(
-      tasks.map(async ({ card, targetLang }) => {
-        const updated = await translateCardForLang(card, targetLang);
-        return { original: card, updated };
-      })
-    ).then((results) => {
+    void import('./services/translator').then(({ needsTranslation, translateCardForLang }) => {
       if (!active) return;
-      const updatesById = new Map<string, LensCard>();
-      for (const { original, updated } of results) {
-        if (updated !== original) {
-          const prevMerged = updatesById.get(original.id) ?? original;
-          updatesById.set(original.id, {
-            ...prevMerged,
-            title_zh:
-              updated.title_zh !== original.title_zh ? updated.title_zh : prevMerged.title_zh,
-            title_en:
-              updated.title_en !== original.title_en ? updated.title_en : prevMerged.title_en,
-            body_zh: updated.body_zh !== original.body_zh ? updated.body_zh : prevMerged.body_zh,
-            body_en: updated.body_en !== original.body_en ? updated.body_en : prevMerged.body_en
-          });
+      const tasks: Array<{ card: LensCard; targetLang: Lang; key: string }> = [];
+      for (const card of liveCards) {
+        for (const targetLang of neededLangs) {
+          const key = `${card.id}:${targetLang}`;
+          if (!translateTrackRef.current.has(key) && needsTranslation(card, targetLang)) {
+            tasks.push({ card, targetLang, key });
+          }
         }
+        if (tasks.length >= 4) break;
       }
-      if (updatesById.size > 0) {
-        setVault((prev) => ({
-          ...prev,
-          customCards: prev.customCards.map((c) => updatesById.get(c.id) ?? c)
-        }));
+
+      if (tasks.length === 0) return;
+
+      for (const item of tasks) {
+        translateTrackRef.current.add(item.key);
       }
+
+      void Promise.all(
+        tasks.map(async ({ card, targetLang }) => {
+          const updated = await translateCardForLang(card, targetLang, vault.regionMode);
+          return { original: card, updated };
+        })
+      ).then((results) => {
+        if (!active) return;
+        const updatesById = new Map<string, LensCard>();
+        for (const { original, updated } of results) {
+          if (updated !== original) {
+            const prevMerged = updatesById.get(original.id) ?? original;
+            updatesById.set(original.id, {
+              ...prevMerged,
+              title_zh:
+                updated.title_zh !== original.title_zh ? updated.title_zh : prevMerged.title_zh,
+              title_en:
+                updated.title_en !== original.title_en ? updated.title_en : prevMerged.title_en,
+              body_zh: updated.body_zh !== original.body_zh ? updated.body_zh : prevMerged.body_zh,
+              body_en: updated.body_en !== original.body_en ? updated.body_en : prevMerged.body_en
+            });
+          }
+        }
+        if (updatesById.size > 0) {
+          setVault((prev) => ({
+            ...prev,
+            customCards: prev.customCards.map((c) => updatesById.get(c.id) ?? c)
+          }));
+        }
+      });
     });
 
     return () => {
       active = false;
     };
-  }, [bilingual, hydrated, vault.customCards, vault.lang]);
+  }, [bilingual, hydrated, vault.customCards, vault.lang, vault.regionMode]);
 
   const cardsMap = useMemo<Record<string, LensCard>>(() => buildCardsMap(vault.customCards), [
     vault.customCards
@@ -407,8 +446,8 @@ export default function App() {
   );
 
   const stopAudio = useCallback(() => {
-    stopAllAudio();
     setActiveAudio(null);
+    void import('./services/audioEngine').then(({ stopAllAudio }) => stopAllAudio());
   }, []);
 
   const handlePlayDemo = useCallback(
@@ -418,7 +457,9 @@ export default function App() {
         return;
       }
       setActiveAudio(key);
-      playSensoryDemo(key, () => setActiveAudio(null));
+      void import('./services/audioEngine').then(({ playSensoryDemo }) =>
+        playSensoryDemo(key, () => setActiveAudio(null))
+      );
     },
     [activeAudio, stopAudio]
   );
@@ -430,7 +471,9 @@ export default function App() {
         return;
       }
       setActiveAudio(id);
-      playLocalAudioUrl(url, () => setActiveAudio(null));
+      void import('./services/audioEngine').then(({ playLocalAudioUrl }) =>
+        playLocalAudioUrl(url, () => setActiveAudio(null))
+      );
     },
     [activeAudio, stopAudio]
   );
@@ -583,6 +626,7 @@ export default function App() {
   const handleShuffleGrid = useCallback(() => {
     if (showBookmarksOnly) {
       setGridOffset((v) => v + 10);
+      setGridBatchTick((v) => v + 1);
       return;
     }
 
@@ -607,22 +651,128 @@ export default function App() {
       }
     }));
 
+    const updatedRecent = Array.from(
+      new Set([...gridBatchIds, ...recentBatchIdsRef.current])
+    ).slice(0, 30);
+    recentBatchIdsRef.current = updatedRecent;
+
+    const activeTier = getPaceTier(vault.pace);
     const nextBatch = pickWeightedGridBatch(filteredGridPool, {
       cardViews: nextCardViews,
       exploredIds: vault.exploredIds,
       preferences: vault.preferences,
-      avoidIds: gridBatchIds,
+      hardExcludeIds: gridBatchIds,
+      avoidIds: updatedRecent,
+      preferredPaceTier: activeTier,
+      regionMode: vault.regionMode,
       limit: 10,
       now
     });
-    setGridBatchIds(nextBatch.map((c) => c.id));
+
+    let nextIds = nextBatch.map((c) => c.id);
+    if (nextIds.length > 1 && nextIds.join(',') === gridBatchIds.join(',')) {
+      nextIds = [...nextIds.slice(1), nextIds[0]];
+    }
+    setGridBatchIds(nextIds);
+    setGridBatchTick((v) => v + 1);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }, [
     filteredGridPool,
     gridBatchIds,
     showBookmarksOnly,
     vault.cardViews,
     vault.exploredIds,
-    vault.preferences
+    vault.pace,
+    vault.preferences,
+    vault.regionMode
+  ]);
+
+  const handleSelectDepth = useCallback(
+    (tier: PaceTier) => {
+      const nextPace = tier === 'easy' ? 0.2 : tier === 'stretch' ? 0.5 : 0.85;
+      setVault((prev) => ({ ...prev, pace: nextPace }));
+      if (!showBookmarksOnly) {
+        const nextBatch = pickWeightedGridBatch(filteredGridPool, {
+          cardViews: vault.cardViews,
+          exploredIds: vault.exploredIds,
+          preferences: vault.preferences,
+          hardExcludeIds: gridBatchIds,
+          preferredPaceTier: tier,
+          regionMode: vault.regionMode,
+          limit: 10
+        });
+        setGridBatchIds(nextBatch.map((c) => c.id));
+        setGridBatchTick((v) => v + 1);
+      }
+      if (browseMode === 'focus') {
+        const tierCandidates = filteredGridPool.filter(
+          (c) => c.inFeed && c.paceTier === tier && c.id !== currentCardId
+        );
+        const pool = tierCandidates.length > 0 ? tierCandidates : filteredGridPool.filter((c) => c.inFeed);
+        const exploredSet = new Set(vault.exploredIds);
+        const now = Date.now();
+        const picked = pickWeightedOne(pool, (c) =>
+          computeCardWeight(c, {
+            cardViews: vault.cardViews,
+            exploredSet,
+            preferences: vault.preferences,
+            preferredPaceTier: tier,
+            regionMode: vault.regionMode,
+            now
+          })
+        );
+        if (picked) {
+          markExplored(picked.id);
+          recordVisited(picked.id);
+          setTrail([picked.id]);
+          setCompanion(null);
+          stopAudio();
+        }
+      }
+    },
+    [
+      browseMode,
+      currentCardId,
+      filteredGridPool,
+      gridBatchIds,
+      markExplored,
+      recordVisited,
+      showBookmarksOnly,
+      stopAudio,
+      vault.cardViews,
+      vault.exploredIds,
+      vault.preferences,
+      vault.regionMode
+    ]
+  );
+
+  const handleToggleRegion = useCallback(() => {
+    const nextRegion: RegionMode = vault.regionMode === 'cn' ? 'global' : 'cn';
+    setVault((prev) => ({ ...prev, regionMode: nextRegion }));
+    if (!showBookmarksOnly) {
+      const nextBatch = pickWeightedGridBatch(filteredGridPool, {
+        cardViews: vault.cardViews,
+        exploredIds: vault.exploredIds,
+        preferences: vault.preferences,
+        hardExcludeIds: gridBatchIds,
+        preferredPaceTier: getPaceTier(vault.pace),
+        regionMode: nextRegion,
+        limit: 10
+      });
+      setGridBatchIds(nextBatch.map((c) => c.id));
+      setGridBatchTick((v) => v + 1);
+    }
+  }, [
+    filteredGridPool,
+    gridBatchIds,
+    showBookmarksOnly,
+    vault.cardViews,
+    vault.exploredIds,
+    vault.pace,
+    vault.preferences,
+    vault.regionMode
   ]);
 
   const handleSetDomainFilter = useCallback(
@@ -746,31 +896,39 @@ export default function App() {
   );
 
   const handleAddCard = useCallback(
-    (card: LensCard) => {
+    (cardOrCards: LensCard | LensCard[]) => {
+      const incoming = Array.isArray(cardOrCards) ? cardOrCards : [cardOrCards];
+      if (incoming.length === 0) return;
+      const primaryCard = incoming[incoming.length - 1];
+      const incomingIds = new Set(incoming.map((c) => c.id));
       const enterFocus = paletteOpen || browseMode === 'focus';
       const now = Date.now();
       setVault((prev) => {
+        const mergedCustom = [
+          ...incoming,
+          ...prev.customCards.filter((x) => !incomingIds.has(x.id))
+        ];
         if (!enterFocus) {
           return {
             ...prev,
-            customCards: [card, ...prev.customCards.filter((x) => x.id !== card.id)]
+            customCards: mergedCustom
           };
         }
-        const prevEntry = prev.cardViews[card.id];
+        const prevEntry = prev.cardViews[primaryCard.id];
         const baseViews = prevEntry
           ? prevEntry.views
-          : prev.exploredIds.includes(card.id)
+          : prev.exploredIds.includes(primaryCard.id)
             ? 1
             : 0;
         return {
           ...prev,
-          customCards: [card, ...prev.customCards.filter((x) => x.id !== card.id)],
-          exploredIds: prev.exploredIds.includes(card.id)
+          customCards: mergedCustom,
+          exploredIds: prev.exploredIds.includes(primaryCard.id)
             ? prev.exploredIds
-            : [...prev.exploredIds, card.id],
+            : [...prev.exploredIds, primaryCard.id],
           cardViews: {
             ...prev.cardViews,
-            [card.id]: {
+            [primaryCard.id]: {
               views: baseViews + 1,
               seenInGrid: prevEntry?.seenInGrid ?? 0,
               lastSeenAt: now
@@ -779,19 +937,30 @@ export default function App() {
         };
       });
       setSpace('browse');
-      setLiveNotice(null);
+      setLiveNotice(incoming.length > 1 ? t.derivedPairNotice : null);
       stopAudio();
       if (enterFocus) {
-        recordVisited(card.id);
-        setTrail([card.id]);
+        recordVisited(primaryCard.id);
+        setTrail([primaryCard.id]);
         setCompanion(null);
         setBrowseMode('focus');
       } else {
-        setGridBatchIds((prev) => [card.id, ...prev.filter((id) => id !== card.id)].slice(0, 10));
+        setGridBatchIds((prev) =>
+          [...incoming.map((c) => c.id), ...prev.filter((id) => !incomingIds.has(id))].slice(0, 10)
+        );
+        setGridBatchTick((v) => v + 1);
       }
       setPaletteOpen(false);
     },
-    [browseMode, paletteOpen, recordVisited, stopAudio]
+    [browseMode, paletteOpen, recordVisited, stopAudio, t.derivedPairNotice]
+  );
+
+  const handleDerivePairFromCard = useCallback(
+    (card: LensCard) => {
+      const pair = deriveFromExistingCard(card);
+      handleAddCard(pair);
+    },
+    [handleAddCard]
   );
 
   const handleFetchLive = useCallback(async () => {
@@ -799,10 +968,13 @@ export default function App() {
     setIsFetchingLive(true);
     setLiveNotice(null);
     try {
+      const { fetchRandomPublicKnowledge } = await import('./services/publicKnowledge');
       const card = await fetchRandomPublicKnowledge(vault.lang, {
         targetDomain: domainFilter === 'all' ? undefined : domainFilter,
         avoidDomains: recentDomainsRef.current,
-        preferences: vault.preferences
+        preferences: vault.preferences,
+        regionMode: vault.regionMode,
+        paceTier: getPaceTier(vault.pace)
       });
       if (card) {
         recordVisited(card.id);
@@ -819,7 +991,7 @@ export default function App() {
     } finally {
       setIsFetchingLive(false);
     }
-  }, [domainFilter, handleAddCard, isFetchingLive, recordVisited, t.offlineHint, vault.lang, vault.preferences]);
+  }, [domainFilter, handleAddCard, isFetchingLive, recordVisited, t.offlineHint, vault.lang, vault.pace, vault.preferences, vault.regionMode]);
 
   const handleToggleBookmark = useCallback(
     (id: string) => {
@@ -997,10 +1169,13 @@ export default function App() {
       setIsFetchingLive(true);
       setLiveNotice(null);
       try {
+        const { fetchRandomPublicKnowledge } = await import('./services/publicKnowledge');
         const fetched = await fetchRandomPublicKnowledge(vault.lang, {
           targetDomain: card.domain,
           targetCluster: card.cluster,
-          preferences: vault.preferences
+          preferences: vault.preferences,
+          regionMode: vault.regionMode,
+          paceTier: 'deep'
         });
         if (fetched) {
           setVault((prev) => ({
@@ -1065,7 +1240,8 @@ export default function App() {
       vault.dismissedIds,
       vault.exploredIds,
       vault.lang,
-      vault.preferences
+      vault.preferences,
+      vault.regionMode
     ]
   );
 
@@ -1097,11 +1273,14 @@ export default function App() {
         candidates[Math.floor(Math.random() * candidates.length)] || 'philosophy';
 
       try {
+        const { fetchRandomPublicKnowledge } = await import('./services/publicKnowledge');
         const fetched = await fetchRandomPublicKnowledge(vault.lang, {
           targetDomain,
           targetCluster: card.cluster,
           avoidDomains: [card.domain, ...recentDomainsRef.current],
-          preferences: vault.preferences
+          preferences: vault.preferences,
+          regionMode: vault.regionMode,
+          paceTier: 'stretch'
         });
         if (fetched) {
           setVault((prev) => ({
@@ -1167,7 +1346,8 @@ export default function App() {
       vault.dismissedIds,
       vault.exploredIds,
       vault.lang,
-      vault.preferences
+      vault.preferences,
+      vault.regionMode
     ]
   );
 
@@ -1204,10 +1384,13 @@ export default function App() {
     setDomainFilter('all');
 
     try {
+      const { fetchRandomPublicKnowledge } = await import('./services/publicKnowledge');
       const card = await fetchRandomPublicKnowledge(vault.lang, {
         targetDomain,
         avoidDomains: recentDomainsRef.current,
-        preferences: vault.preferences
+        preferences: vault.preferences,
+        regionMode: vault.regionMode,
+        paceTier: getPaceTier(vault.pace)
       });
       if (card) {
         recentDomainsRef.current = [
@@ -1291,7 +1474,9 @@ export default function App() {
     vault.dismissedIds,
     vault.exploredIds,
     vault.lang,
-    vault.preferences
+    vault.pace,
+    vault.preferences,
+    vault.regionMode
   ]);
 
   const handleSelectCard = useCallback(
@@ -1463,20 +1648,42 @@ export default function App() {
           </span>
         </button>
 
-        {/* Right Controls */}
+        {/* Right Controls: Explicit Shallow / Stretch / Deep Segmented Switch + CN/Global Direct Route */}
         <div className="flex items-center gap-1.5 text-xs shrink-0">
+          <div
+            className="inline-flex items-center rounded-md border border-[var(--glass-border)] lens-pill p-0.5 gap-0.5"
+            title={t.paceHints[paceKey]}
+          >
+            {(['easy', 'stretch', 'deep'] as const).map((tier) => {
+              const active = paceKey === tier;
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  onClick={() => handleSelectDepth(tier)}
+                  className={`px-2 py-0.5 rounded text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                      : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                  }`}
+                >
+                  {t.paces[tier]}
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
-            onClick={() =>
-              setVault((prev) => ({
-                ...prev,
-                pace: prev.pace < 0.33 ? 0.5 : prev.pace <= 0.67 ? 0.85 : 0.2
-              }))
-            }
-            className="px-2 py-1 rounded-md border lens-pill text-[var(--muted)] hover:text-[var(--fg)] flex items-center gap-1.5 cursor-pointer"
+            onClick={handleToggleRegion}
+            title={t.regionHints[vault.regionMode]}
+            className={`px-2 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors ${
+              vault.regionMode === 'cn'
+                ? 'lens-accent-box text-[var(--primary)] border-[var(--primary)]'
+                : 'lens-pill text-[var(--muted)] hover:text-[var(--fg)]'
+            }`}
           >
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-[var(--primary)]" />
-            <span>{t.paces[paceKey]}</span>
+            {t.regionBtn[vault.regionMode]}
           </button>
 
           <button
@@ -1590,6 +1797,9 @@ export default function App() {
             <ExploreView
               lang={vault.lang}
               theme={vault.theme}
+              paceTier={paceKey}
+              regionMode={vault.regionMode}
+              batchTick={gridBatchTick}
               cardsMap={cardsMap}
               trail={trail}
               companion={companion}
@@ -1659,6 +1869,7 @@ export default function App() {
               onCloseCompanion={() => setCompanion(null)}
               onFollowCompanion={handleFollowCompanion}
               onFetchLive={handleFetchLive}
+              onDerivePair={handleDerivePairFromCard}
               onGrainChange={setGrainLevel}
               onBridgeLoadChange={setBridgeLoad}
               onSlimeStageChange={setSlimeStage}
@@ -1668,69 +1879,78 @@ export default function App() {
           )}
 
           {space === 'map' && (
-            <MechanismMapView
-              lang={vault.lang}
-              cardsMap={cardsMap}
-              currentCardId={currentCard.id}
-              exploredIds={vault.exploredIds}
-              savedSparks={vault.savedSparks}
-              onSelectCard={handleSelectCard}
-            />
+            <Suspense fallback={null}>
+              <MechanismMapView
+                lang={vault.lang}
+                cardsMap={cardsMap}
+                currentCardId={currentCard.id}
+                exploredIds={vault.exploredIds}
+                savedSparks={vault.savedSparks}
+                onSelectCard={handleSelectCard}
+              />
+            </Suspense>
           )}
 
           {space === 'sparks' && (
-            <SparksView
-              lang={vault.lang}
-              theme={vault.theme}
-              cardsMap={cardsMap}
-              savedSparks={vault.savedSparks}
-              bookmarkedIds={vault.bookmarkedIds}
-              readingProgress={vault.readingProgress}
-              sparkNotes={vault.sparkNotes}
-              vaultSnapshot={vault}
-              grainLevel={grainLevel}
-              bridgeLoad={bridgeLoad}
-              slimeStage={slimeStage}
-              activeAudio={activeAudio}
-              onUpdateNote={handleUpdateNote}
-              onToggleSave={handleToggleSave}
-              onToggleBookmark={handleToggleBookmark}
-              onOpenReader={(id) => {
-                markExplored(id);
-                setReaderCardId(id);
-              }}
-              onResumeCard={handleSelectCard}
-              onImportVault={(imported) => {
-                seedSeenPublicCards(imported.customCards);
-                const importedMap = buildCardsMap(imported.customCards);
-                const pool = filterPoolForGrid(importedMap, {
-                  dismissedIds: imported.dismissedIds,
-                  bookmarkedIds: imported.bookmarkedIds,
-                  showBookmarksOnly: false,
-                  clusterFilter: 'all',
-                  domainFilter: 'all'
-                });
-                setVault(imported);
-                setClusterFilter('all');
-                setDomainFilter('all');
-                setShowBookmarksOnly(false);
-                setGridOffset(0);
-                setGridBatchIds(
-                  pickWeightedGridBatch(pool, {
-                    cardViews: imported.cardViews,
-                    exploredIds: imported.exploredIds,
-                    preferences: imported.preferences,
-                    limit: 10
-                  }).map((c) => c.id)
-                );
-                setSpace('browse');
-              }}
-              onGrainChange={setGrainLevel}
-              onBridgeLoadChange={setBridgeLoad}
-              onSlimeStageChange={setSlimeStage}
-              onPlayDemo={handlePlayDemo}
-              onPlayLocalAudio={handlePlayLocalAudio}
-            />
+            <Suspense fallback={null}>
+              <SparksView
+                lang={vault.lang}
+                theme={vault.theme}
+                cardsMap={cardsMap}
+                savedSparks={vault.savedSparks}
+                bookmarkedIds={vault.bookmarkedIds}
+                readingProgress={vault.readingProgress}
+                sparkNotes={vault.sparkNotes}
+                vaultSnapshot={vault}
+                grainLevel={grainLevel}
+                bridgeLoad={bridgeLoad}
+                slimeStage={slimeStage}
+                activeAudio={activeAudio}
+                onUpdateNote={handleUpdateNote}
+                onToggleSave={handleToggleSave}
+                onToggleBookmark={handleToggleBookmark}
+                onOpenReader={(id) => {
+                  markExplored(id);
+                  setReaderCardId(id);
+                }}
+                onResumeCard={handleSelectCard}
+                onImportVault={(imported) => {
+                  skipNextAutoSyncRef.current = true;
+                  if (imported.customCards.some((c) => c.isLivePublic)) {
+                    void import('./services/publicKnowledge').then(({ seedSeenPublicCards }) => {
+                      seedSeenPublicCards(imported.customCards);
+                    });
+                  }
+                  const importedMap = buildCardsMap(imported.customCards);
+                  const pool = filterPoolForGrid(importedMap, {
+                    dismissedIds: imported.dismissedIds,
+                    bookmarkedIds: imported.bookmarkedIds,
+                    showBookmarksOnly: false,
+                    clusterFilter: 'all',
+                    domainFilter: 'all'
+                  });
+                  setVault(imported);
+                  setClusterFilter('all');
+                  setDomainFilter('all');
+                  setShowBookmarksOnly(false);
+                  setGridOffset(0);
+                  setGridBatchIds(
+                    pickWeightedGridBatch(pool, {
+                      cardViews: imported.cardViews,
+                      exploredIds: imported.exploredIds,
+                      preferences: imported.preferences,
+                      limit: 10
+                    }).map((c) => c.id)
+                  );
+                  setSpace('browse');
+                }}
+                onGrainChange={setGrainLevel}
+                onBridgeLoadChange={setBridgeLoad}
+                onSlimeStageChange={setSlimeStage}
+                onPlayDemo={handlePlayDemo}
+                onPlayLocalAudio={handlePlayLocalAudio}
+              />
+            </Suspense>
           )}
         </main>
       </div>
@@ -1840,44 +2060,54 @@ export default function App() {
         </div>
       )}
 
-      {/* In-Page Full-Text Reader Drawer */}
-      <FullTextReaderModal
-        card={readerCardId ? cardsMap[readerCardId] ?? null : null}
-        lang={vault.lang}
-        theme={vault.theme}
-        isBookmarked={readerCardId ? vault.bookmarkedIds.includes(readerCardId) : false}
-        isSaved={readerCardId ? vault.savedSparks.includes(readerCardId) : false}
-        initialProgress={readerCardId ? (vault.readingProgress[readerCardId] ?? 0) : 0}
-        isNavigating={isFetchingLive || isLeapingDomain}
-        grainLevel={grainLevel}
-        bridgeLoad={bridgeLoad}
-        slimeStage={slimeStage}
-        activeAudio={activeAudio}
-        onClose={() => setReaderCardId(null)}
-        onToggleBookmark={handleToggleBookmark}
-        onToggleSave={handleToggleSave}
-        onSaveProgress={handleSaveProgress}
-        onDeepDiveSameDomain={handleDeepDiveSameDomain}
-        onCrossDomainLeap={handleCrossDomainLeap}
-        onDismissCard={handleDismissCard}
-        onGrainChange={setGrainLevel}
-        onBridgeLoadChange={setBridgeLoad}
-        onSlimeStageChange={setSlimeStage}
-        onPlayDemo={handlePlayDemo}
-        onPlayLocalAudio={handlePlayLocalAudio}
-      />
+      {/* In-Page Full-Text Reader Drawer (lazy-loaded on open) */}
+      {readerCardId && (
+        <Suspense fallback={null}>
+          <FullTextReaderModal
+            card={cardsMap[readerCardId] ?? null}
+            lang={vault.lang}
+            theme={vault.theme}
+            regionMode={vault.regionMode}
+            isBookmarked={vault.bookmarkedIds.includes(readerCardId)}
+            isSaved={vault.savedSparks.includes(readerCardId)}
+            initialProgress={vault.readingProgress[readerCardId] ?? 0}
+            isNavigating={isFetchingLive || isLeapingDomain}
+            grainLevel={grainLevel}
+            bridgeLoad={bridgeLoad}
+            slimeStage={slimeStage}
+            activeAudio={activeAudio}
+            onClose={() => setReaderCardId(null)}
+            onToggleBookmark={handleToggleBookmark}
+            onToggleSave={handleToggleSave}
+            onSaveProgress={handleSaveProgress}
+            onDeepDiveSameDomain={handleDeepDiveSameDomain}
+            onCrossDomainLeap={handleCrossDomainLeap}
+            onDismissCard={handleDismissCard}
+            onGrainChange={setGrainLevel}
+            onBridgeLoadChange={setBridgeLoad}
+            onSlimeStageChange={setSlimeStage}
+            onPlayDemo={handlePlayDemo}
+            onPlayLocalAudio={handlePlayLocalAudio}
+          />
+        </Suspense>
+      )}
 
-      {/* Unified Command & Capture Modal */}
-      <CommandCaptureModal
-        open={paletteOpen}
-        tab={paletteTab}
-        lang={vault.lang}
-        cardsMap={cardsMap}
-        onClose={() => setPaletteOpen(false)}
-        onSetTab={setPaletteTab}
-        onSelectLocalCard={handleSelectCard}
-        onAddCard={handleAddCard}
-      />
+      {/* Unified Command & Capture Modal (lazy-loaded on open) */}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandCaptureModal
+            open={paletteOpen}
+            tab={paletteTab}
+            lang={vault.lang}
+            regionMode={vault.regionMode}
+            cardsMap={cardsMap}
+            onClose={() => setPaletteOpen(false)}
+            onSetTab={setPaletteTab}
+            onSelectLocalCard={handleSelectCard}
+            onAddCard={handleAddCard}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

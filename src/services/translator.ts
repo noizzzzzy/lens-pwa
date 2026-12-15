@@ -1,4 +1,4 @@
-import type { Lang, LensCard } from '../types/lens';
+import type { Lang, LensCard, RegionMode } from '../types/lens';
 
 const TRANSLATE_TIMEOUT_MS = 8000;
 const MAX_CHUNK_CHARS = 450;
@@ -6,9 +6,6 @@ const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/g;
 
 const translationCache = new Map<string, string>();
 
-/**
- * Detects whether a text is primarily Chinese or English/Latin.
- */
 export function detectTextLang(text: string): Lang {
   const compact = text.replace(/\s+/g, '');
   if (!compact) return 'en';
@@ -138,28 +135,38 @@ async function translateViaGoogleGtx(chunk: string, from: Lang, to: Lang): Promi
   return joined || null;
 }
 
-async function translateChunk(chunk: string, from: Lang, to: Lang): Promise<string | null> {
+async function translateChunk(
+  chunk: string,
+  from: Lang,
+  to: Lang,
+  regionMode: RegionMode = 'cn'
+): Promise<string | null> {
   const primary = await translateViaMyMemory(chunk, from, to);
   if (primary) return primary;
+  if (regionMode === 'cn') return null;
   return translateViaGoogleGtx(chunk, from, to);
 }
 
-/**
- * Translates text cleanly between zh and en with caching, chunking, and CORS-safe fallbacks.
- */
-export async function translateText(text: string, from: Lang, to: Lang): Promise<string | null> {
+export async function translateText(
+  text: string,
+  from: Lang,
+  to: Lang,
+  regionMode: RegionMode = 'cn'
+): Promise<string | null> {
   const clean = text.trim();
   if (!clean) return '';
   if (from === to) return clean;
 
-  const cacheKey = `${from}->${to}::${clean}`;
+  const cacheKey = `${regionMode}:${from}->${to}::${clean}`;
   const cached = translationCache.get(cacheKey);
   if (cached) return cached;
 
   const chunks = splitTextIntoChunks(clean);
   if (chunks.length === 0) return '';
 
-  const translatedChunks = await Promise.all(chunks.map((c) => translateChunk(c, from, to)));
+  const translatedChunks = await Promise.all(
+    chunks.map((c) => translateChunk(c, from, to, regionMode))
+  );
   if (translatedChunks.some((part) => !part)) {
     return null;
   }
@@ -171,9 +178,6 @@ export async function translateText(text: string, from: Lang, to: Lang): Promise
   return joined || null;
 }
 
-/**
- * Checks whether a card lacks a distinct translation in targetLang relative to its source language.
- */
 export function needsTranslation(card: LensCard, targetLang: Lang): boolean {
   const sameTitle = card.title_zh.trim() === card.title_en.trim();
   const sameBody = card.body_zh.trim() === card.body_en.trim();
@@ -187,10 +191,11 @@ export function needsTranslation(card: LensCard, targetLang: Lang): boolean {
   return detectedSource !== targetLang;
 }
 
-/**
- * Translates a card's title and body into targetLang while preserving original text in the other language slot.
- */
-export async function translateCardForLang(card: LensCard, targetLang: Lang): Promise<LensCard> {
+export async function translateCardForLang(
+  card: LensCard,
+  targetLang: Lang,
+  regionMode: RegionMode = 'cn'
+): Promise<LensCard> {
   if (!needsTranslation(card, targetLang)) {
     return card;
   }
@@ -203,8 +208,8 @@ export async function translateCardForLang(card: LensCard, targetLang: Lang): Pr
   }
 
   const [trTitle, trBody] = await Promise.all([
-    translateText(origTitle, srcLang, targetLang),
-    translateText(origBody, srcLang, targetLang)
+    translateText(origTitle, srcLang, targetLang, regionMode),
+    translateText(origBody, srcLang, targetLang, regionMode)
   ]);
 
   if (!trTitle && !trBody) {

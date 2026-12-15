@@ -5,6 +5,7 @@ import type {
   LensCard,
   PaceTier,
   PersistedVault,
+  RegionMode,
   UserPreferences
 } from '../types/lens';
 
@@ -50,6 +51,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
 export const DEFAULT_VAULT: PersistedVault = {
   lang: 'zh',
   theme: 'dark',
+  regionMode: 'cn',
   pace: 0.45,
   exploredIds: ['crayfish', 'dither'],
   savedSparks: ['crayfish', 'dither'],
@@ -75,6 +77,7 @@ function cloneDefaultVault(): PersistedVault {
   return {
     lang: DEFAULT_VAULT.lang,
     theme: DEFAULT_VAULT.theme,
+    regionMode: DEFAULT_VAULT.regionMode,
     pace: DEFAULT_VAULT.pace,
     exploredIds: [...DEFAULT_VAULT.exploredIds],
     savedSparks: [...DEFAULT_VAULT.savedSparks],
@@ -221,9 +224,17 @@ function validateVaultObject(data: unknown): PersistedVault | null {
     sourcePenalty: sanitizeNumberMap<string>(rawPref.sourcePenalty) as Record<string, number>
   };
 
+  const regionMode: RegionMode =
+    data.regionMode === 'cn' || data.regionMode === 'global'
+      ? data.regionMode
+      : data.lang === 'zh'
+        ? 'cn'
+        : 'global';
+
   return {
     lang: data.lang,
     theme: data.theme,
+    regionMode,
     pace: Math.min(1, Math.max(0, data.pace)),
     exploredIds: [...data.exploredIds],
     savedSparks: [...data.savedSparks],

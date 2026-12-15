@@ -1,25 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, PlusCircle, Search, Upload, X } from 'lucide-react';
-import type { ClusterId, Lang, LensCard } from '../types/lens';
+import type { ClusterId, Lang, LensCard, RegionMode } from '../types/lens';
 import { I18N } from '../data/i18n';
-import { buildCustomCard, extractLocalFile } from '../services/localExtractor';
+import { buildCustomCard, deriveLawAndExpansionCards, extractLocalFile } from '../services/localExtractor';
 import { searchPublicKnowledge } from '../services/publicKnowledge';
 
 export interface CommandCaptureModalProps {
   open: boolean;
   tab: 'search' | 'capture';
   lang: Lang;
+  regionMode: RegionMode;
   cardsMap: Record<string, LensCard>;
   onClose: () => void;
   onSetTab: (tab: 'search' | 'capture') => void;
   onSelectLocalCard: (id: string) => void;
-  onAddCard: (card: LensCard) => void;
+  onAddCard: (card: LensCard | LensCard[]) => void;
 }
 
 export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
   open,
   tab,
   lang,
+  regionMode,
   cardsMap,
   onClose,
   onSetTab,
@@ -40,6 +42,7 @@ export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
 
   // Capture state
   const [cluster, setCluster] = useState<ClusterId | 'auto'>('auto');
+  const [deriveTwinPair, setDeriveTwinPair] = useState<boolean>(true);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [isDragging, setIsDragging] = useState(false);
@@ -101,7 +104,7 @@ export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
     setOnlineError(null);
     setOnlineQueried(true);
     try {
-      const res = await searchPublicKnowledge(q, lang);
+      const res = await searchPublicKnowledge(q, lang, regionMode);
       setOnlineResults(res);
     } catch {
       setOnlineResults([]);
@@ -117,12 +120,14 @@ export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
     const cleanBody = body.trim();
     if (!cleanTitle && !cleanBody) return;
     setCaptureError(null);
-    const card = buildCustomCard({
+    const opts = {
       title: cleanTitle || cleanBody.slice(0, 32),
       body: cleanBody || cleanTitle,
-      cluster
-    });
-    onAddCard(card);
+      cluster,
+      region: regionMode
+    };
+    const created = deriveTwinPair ? deriveLawAndExpansionCards(opts) : buildCustomCard(opts);
+    onAddCard(created);
     setTitle('');
     setBody('');
     onClose();
@@ -133,7 +138,24 @@ export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
     setCaptureError(null);
     try {
       const card = await extractLocalFile(file, cluster);
-      onAddCard(card);
+      if (deriveTwinPair) {
+        const pair = deriveLawAndExpansionCards({
+          title: card.title_zh,
+          body: card.body_zh,
+          cluster: card.cluster,
+          domain: card.domain,
+          meta: card.meta,
+          region: regionMode,
+          imageDataUrl: card.imageDataUrl,
+          swatches: card.swatches,
+          localAudioUrl: card.localAudioUrl,
+          waveform: card.waveform,
+          durationSec: card.durationSec
+        });
+        onAddCard(pair);
+      } else {
+        onAddCard(card);
+      }
       onClose();
     } catch {
       setCaptureError(
@@ -358,6 +380,18 @@ export const CommandCaptureModal: React.FC<CommandCaptureModalProps> = ({
                 placeholder={t.palette.titlePh}
                 className="w-full rounded-lg border lens-inset px-3 py-2 text-xs text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--primary)]"
               />
+              <label className="flex items-start gap-2 rounded-lg border lens-accent-box px-3 py-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={deriveTwinPair}
+                  onChange={(e) => setDeriveTwinPair(e.target.checked)}
+                  className="mt-0.5 accent-[var(--primary)]"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-[var(--primary)]">{t.palette.deriveTwinLabel}</div>
+                  <div className="text-[11px] text-[var(--muted)]">{t.palette.deriveTwinDesc}</div>
+                </div>
+              </label>
               <textarea
                 rows={3}
                 value={body}

@@ -3,6 +3,7 @@ export type ThemeMode = 'light' | 'dark';
 export type SpaceId = 'browse' | 'map' | 'sparks';
 export type ClusterId = 'noise' | 'gravity' | 'tension' | 'resilience' | 'emergence' | 'perception';
 export type PaceTier = 'easy' | 'stretch' | 'deep';
+export type CardKind = 'law' | 'expansion' | 'counter';
 export type DomainId =
   | 'bio'
   | 'audio'
@@ -19,6 +20,18 @@ export type DomainId =
   | 'history'
   | 'custom';
 export type LinkKind = 'origin' | 'cross' | 'counter';
+export type RegionMode = 'cn' | 'global';
+export type MediaType =
+  | 'website'
+  | 'magazine'
+  | 'book'
+  | 'paper'
+  | 'column'
+  | 'music'
+  | 'painting'
+  | 'video'
+  | 'museum'
+  | 'concept';
 export type PublicSourceKind =
   | 'wiki'
   | 'wikisource'
@@ -28,6 +41,8 @@ export type PublicSourceKind =
   | 'crossref'
   | 'openalex'
   | 'artic'
+  | 'cleveland'
+  | 'met'
   | 'gutendex';
 
 export interface CardLink {
@@ -40,9 +55,17 @@ export interface LensCard {
   id: string;
   cluster: ClusterId;
   role: 'origin' | 'cross' | 'counter';
+  cardKind?: CardKind;
+  anchorLawId?: string;
+  bridgeFormula_zh?: string;
+  bridgeFormula_en?: string;
   inFeed: boolean;
   paceTier: PaceTier;
   domain: DomainId;
+  mediaType?: MediaType;
+  region?: RegionMode;
+  mechanismTag_zh?: string;
+  mechanismTag_en?: string;
   meta: string;
   title_zh: string;
   title_en: string;
@@ -57,22 +80,17 @@ export interface LensCard {
   sourceRef?: string;
   fullText_zh?: string;
   fullText_en?: string;
-
-  // Interactive demo / media fields
   diagram?: 'crayfish' | 'bird_claw' | 'hitchcock_bomb' | 'ryoanji_stone' | 'tcp_routing' | 'flying_buttress';
   audioDemo?: 'dither' | 'midi' | 'dom7';
   canvasDemo?: 'grain';
   bridgeDemo?: boolean;
   slimeDemo?: boolean;
-
-  // User-imported or fetched museum/audio media
   imageDataUrl?: string | null;
   remoteImageUrl?: string;
   swatches?: string[];
   waveform?: number[];
   localAudioUrl?: string | null;
   durationSec?: number;
-
   links: {
     origin: CardLink;
     cross: CardLink[];
@@ -109,6 +127,7 @@ export interface CardViewStats {
 export interface PersistedVault {
   lang: Lang;
   theme: ThemeMode;
+  regionMode: RegionMode;
   pace: number;
   exploredIds: string[];
   savedSparks: string[];

@@ -3,6 +3,43 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>透镜 LENS · 底层机制与跨界灵感空间</title>
+    <meta
+      name="description"
+      content="透镜 LENS 是一款纯前端离线可用的跨学科知识探索与灵感校准 PWA。打通生物、物理、数学、建筑、音乐、叙事与哲学的底层同构机制，支持公版文献阅读、双语对照与本地同步。"
+    />
+    <meta
+      name="keywords"
+      content="透镜, LENS, 跨学科, 底层机制, 灵感空间, 知识探索, 离线PWA, 公版文献, 同构思维"
+    />
+    <meta name="author" content="LENS" />
+    <meta name="robots" content="index, follow" />
+
+    <!-- Open Graph / Social Share Card -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="透镜 LENS" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="透镜 LENS · 底层机制与跨界灵感空间" />
+    <meta
+      property="og:description"
+      content="十卡跨界视场、原典深读与双语对照。纯前端离线运行，无需密钥即可探索公版新知与底层规律。"
+    />
+    <meta property="og:image" content="./og-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="透镜 LENS 雾中暖白星光视场封面" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="透镜 LENS · 底层机制与跨界灵感空间" />
+    <meta
+      name="twitter:description"
+      content="Cross-domain mechanism & inspiration PWA with offline reading, bilingual companion cards, and keyless public archives."
+    />
+    <meta name="twitter:image" content="./og-card.png" />
+
     <meta name="theme-color" content="#0D1114" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#F5F6F4" media="(prefers-color-scheme: light)" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -13,7 +50,24 @@
     <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
-    <title>透镜 LENS · 底层机制与灵感空间</title>
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "透镜 LENS",
+        "alternateName": "LENS Cross-Domain Explorer",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Web, iOS, Android",
+        "inLanguage": ["zh-CN", "en"],
+        "description": "Local-first offline PWA for cross-domain mechanism exploration, bilingual primary-text reading, and personal inspiration curation.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body class="antialiased m-0 p-0">
     <div id="root"></div>

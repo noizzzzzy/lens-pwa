@@ -3,3 +3,6 @@ dist
 .DS_Store
 *.local
 dist.zip
+# local backups / archives (not part of the app)
+_backup_src_v1/
+lens-src-v2.zip

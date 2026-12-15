@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -23,15 +23,21 @@ import {
   Volume2,
   X
 } from 'lucide-react';
-import type { ClusterId, CompanionView, DomainId, Lang, LensCard, LinkKind, ThemeMode } from '../types/lens';
+import type { ClusterId, CompanionView, DomainId, Lang, LensCard, LinkKind, PaceTier, RegionMode, ThemeMode } from '../types/lens';
 import { I18N } from '../data/i18n';
 import type { AudioDemoKey } from '../services/audioEngine';
-import { isAbstractOnlySource } from '../services/publicKnowledge';
-import { SensoryDemos } from './SensoryDemos';
+import { isAbstractOnlySource } from '../services/cardQuality';
+
+const SensoryDemos = lazy(() =>
+  import('./SensoryDemos').then((m) => ({ default: m.SensoryDemos }))
+);
 
 export interface ExploreViewProps {
   lang: Lang;
   theme: ThemeMode;
+  paceTier: PaceTier;
+  regionMode: RegionMode;
+  batchTick: number;
   cardsMap: Record<string, LensCard>;
   trail: string[];
   companion: CompanionView | null;
@@ -77,6 +83,7 @@ export interface ExploreViewProps {
   onCloseCompanion: () => void;
   onFollowCompanion: (id: string) => void;
   onFetchLive: () => void;
+  onDerivePair?: (card: LensCard) => void;
   onGrainChange: (v: number) => void;
   onBridgeLoadChange: (v: number) => void;
   onSlimeStageChange: (s: number) => void;
@@ -87,6 +94,9 @@ export interface ExploreViewProps {
 export const ExploreView: React.FC<ExploreViewProps> = ({
   lang,
   theme,
+  paceTier,
+  regionMode,
+  batchTick,
   cardsMap,
   trail,
   companion,
@@ -132,6 +142,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   onCloseCompanion,
   onFollowCompanion,
   onFetchLive,
+  onDerivePair,
   onGrainChange,
   onBridgeLoadChange,
   onSlimeStageChange,
@@ -227,6 +238,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     const isSaved = savedSparks.includes(card.id);
     const isBookmarked = bookmarkedIds.includes(card.id);
 
+    const hasSensoryDemo = Boolean(
+      card.diagram ||
+        card.audioDemo ||
+        card.canvasDemo ||
+        card.bridgeDemo ||
+        card.slimeDemo ||
+        card.localAudioUrl ||
+        (card.swatches && card.swatches.length > 0)
+    );
+
     return (
       <>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -252,6 +273,41 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           )}
         </div>
 
+        {(card.cardKind || card.mediaType || card.region) && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-2">
+            {card.cardKind && (
+              <span
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                  card.cardKind === 'law'
+                    ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                    : card.cardKind === 'counter'
+                      ? 'bg-[var(--error)] text-white'
+                      : 'lens-accent-box border text-[var(--primary)]'
+                }`}
+              >
+                {t.cardKinds[card.cardKind]}
+              </span>
+            )}
+            {card.mediaType && (
+              <span className="px-2 py-0.5 rounded-md text-[11px] lens-pill border text-[var(--muted)]">
+                {t.mediaTypes[card.mediaType] ?? card.mediaType}
+              </span>
+            )}
+            {card.region && (
+              <span className="px-2 py-0.5 rounded-md text-[11px] lens-pill border text-[var(--muted)]">
+                {t.regionBtn[card.region]}
+              </span>
+            )}
+          </div>
+        )}
+
+        {(lang === 'zh' ? card.bridgeFormula_zh : card.bridgeFormula_en) && (
+          <div className="mb-2.5 rounded-lg border border-dashed border-[var(--primary)]/45 bg-[var(--accent)]/45 px-3 py-1.5 text-xs mono-num text-[var(--primary)]">
+            <span className="font-semibold">{t.bridgeLabel}：</span>
+            <span>{lang === 'zh' ? card.bridgeFormula_zh : card.bridgeFormula_en}</span>
+          </div>
+        )}
+
         <h2 className="text-xl md:text-2xl font-semibold tracking-tight text-[var(--fg)] leading-snug">
           {primaryTitle}
         </h2>
@@ -268,20 +324,24 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </p>
         )}
 
-        <SensoryDemos
-          card={card}
-          lang={lang}
-          theme={theme}
-          grainLevel={grainLevel}
-          onGrainChange={onGrainChange}
-          bridgeLoad={bridgeLoad}
-          onBridgeLoadChange={onBridgeLoadChange}
-          slimeStage={slimeStage}
-          onSlimeStageChange={onSlimeStageChange}
-          activeAudio={activeAudio}
-          onPlayDemo={onPlayDemo}
-          onPlayLocalAudio={onPlayLocalAudio}
-        />
+        {hasSensoryDemo && (
+          <Suspense fallback={null}>
+            <SensoryDemos
+              card={card}
+              lang={lang}
+              theme={theme}
+              grainLevel={grainLevel}
+              onGrainChange={onGrainChange}
+              bridgeLoad={bridgeLoad}
+              onBridgeLoadChange={onBridgeLoadChange}
+              slimeStage={slimeStage}
+              onSlimeStageChange={onSlimeStageChange}
+              activeAudio={activeAudio}
+              onPlayDemo={onPlayDemo}
+              onPlayLocalAudio={onPlayLocalAudio}
+            />
+          </Suspense>
+        )}
 
         {primarySteal && (
           <div className="mt-4 rounded-lg lens-accent-box border p-3.5">
@@ -333,6 +393,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   <Heart className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
                   <span>{isSaved ? t.saved : t.save}</span>
                 </button>
+                {onDerivePair && (
+                  <button
+                    type="button"
+                    onClick={() => onDerivePair(card)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs font-medium border lens-accent-box text-[var(--primary)] hover:border-[var(--primary)] cursor-pointer transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{t.derivePairBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onDismissCard(card)}
@@ -539,7 +609,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               </button>
             </div>
 
-            {browseMode === 'grid' && filteredTotal > 10 && (
+            {browseMode === 'grid' && filteredTotal > 1 && (
               <button
                 type="button"
                 onClick={onShuffleGrid}
@@ -749,6 +819,17 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
         )}
       </div>
 
+      {/* Active Depth & Region Context Strip */}
+      <div
+        className={`${browseMode === 'grid' ? 'w-full' : 'max-w-5xl mx-auto'} flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--glass-border)] lens-inset px-3 py-1.5 text-[11px] text-[var(--muted)]`}
+      >
+        <div className="flex items-center gap-2">
+          <span className="inline-block w-2 h-2 rounded-full bg-[var(--primary)]" />
+          <span className="font-medium text-[var(--fg)]">{t.paceHints[paceTier]}</span>
+        </div>
+        <span className="truncate">{t.regionHints[regionMode]}</span>
+      </div>
+
       {/* Mode 1: Full-Screen 10-Card Matrix */}
       {browseMode === 'grid' && (
         gridCards.length === 0 ? (
@@ -756,16 +837,29 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             {t.palette.noMatch}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 w-full">
+          <div
+            key={`grid-${paceTier}-${regionMode}-${batchTick}`}
+            className={`grid gap-3.5 w-full ${
+              paceTier === 'deep'
+                ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+                : paceTier === 'stretch'
+                  ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+                  : 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+            }`}
+          >
             {gridCards.map((card) => {
               const primaryTitle = lang === 'zh' ? card.title_zh : card.title_en;
               const secondaryTitle = lang === 'zh' ? card.title_en : card.title_zh;
               const primaryBody = lang === 'zh' ? card.body_zh : card.body_en;
               const primarySteal = (lang === 'zh' ? card.steal_zh : card.steal_en)?.trim();
+              const bridgeFormula = (lang === 'zh' ? card.bridgeFormula_zh : card.bridgeFormula_en)?.trim();
+              const originWhy = (lang === 'zh' ? card.links.origin.why_zh : card.links.origin.why_en)?.trim();
               const isSaved = savedSparks.includes(card.id);
               const isBookmarked = bookmarkedIds.includes(card.id);
               const isLit = exploredIds.includes(card.id);
               const thumbSrc = card.imageDataUrl || card.remoteImageUrl;
+              const isDeep = paceTier === 'deep';
+              const isShallow = paceTier === 'easy';
               const demoKind =
                 card.audioDemo || card.localAudioUrl
                   ? 'audio'
@@ -777,9 +871,13 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
               return (
                 <article
-                  key={card.id}
+                  key={`${card.id}-${batchTick}`}
                   onClick={() => onInspectCard(card.id)}
-                  className="lens-surface border rounded-xl p-4 flex flex-col justify-between gap-3 min-h-[225px] xl:min-h-[calc((100vh-13.5rem)/2)] transition-all duration-150 hover:border-[var(--primary)] hover:-translate-y-0.5 cursor-pointer group"
+                  className={`lens-surface border rounded-xl p-4 flex flex-col justify-between gap-3 transition-all duration-150 hover:border-[var(--primary)] hover:-translate-y-0.5 cursor-pointer group ${
+                    isDeep
+                      ? 'min-h-[280px] border-[var(--glass-border-strong)]'
+                      : 'min-h-[225px] xl:min-h-[calc((100vh-15rem)/2)]'
+                  }`}
                 >
                   {/* Top Row: Tags + Demo Cue + Bookmark/Save/Dismiss */}
                   <div className="space-y-2.5">
@@ -791,6 +889,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         <span className="px-1.5 py-0.5 rounded-md text-[11px] lens-pill text-[var(--muted)] border">
                           {t.domains[card.domain] ?? card.domain}
                         </span>
+                        {card.mediaType && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[11px] lens-pill text-[var(--muted)] border">
+                            {t.mediaTypes[card.mediaType] ?? card.mediaType}
+                          </span>
+                        )}
+                        {(card.cardKind === 'law' || card.role === 'origin') && (
+                          <span className="px-1.5 py-0.5 rounded-md text-[11px] font-semibold bg-[var(--primary)] text-[var(--primary-fg)]">
+                            {t.cardKinds.law}
+                          </span>
+                        )}
                         {card.role === 'counter' && (
                           <span className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-[var(--error)] text-white">
                             {t.whyHead.counter}
@@ -875,15 +983,34 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       )}
                     </div>
 
-                    <p className="text-xs text-[var(--muted)] leading-relaxed line-clamp-3">
+                    {isDeep && bridgeFormula && (
+                      <div className="rounded-md border border-dashed border-[var(--primary)]/45 bg-[var(--accent)]/40 px-2 py-1 text-[11px] mono-num text-[var(--primary)] line-clamp-1">
+                        {t.bridgeLabel}: {bridgeFormula}
+                      </div>
+                    )}
+
+                    <p
+                      className={`text-xs text-[var(--muted)] leading-relaxed ${
+                        isDeep ? 'line-clamp-5' : isShallow ? 'line-clamp-2' : 'line-clamp-3'
+                      }`}
+                    >
                       {primaryBody}
                     </p>
                   </div>
 
                   {/* Bottom Conditional Insight + Reader & Quick Cross-Compare Footer */}
                   <div className="space-y-2 pt-1">
-                    {primarySteal && (
-                      <div className="lens-accent-box border rounded-lg px-2.5 py-1.5 text-xs text-[var(--fg)] leading-snug line-clamp-2">
+                    {isDeep && originWhy && (
+                      <div className="text-[11px] text-[var(--muted)] border-l-2 border-[var(--primary)]/60 pl-2 line-clamp-2">
+                        {originWhy}
+                      </div>
+                    )}
+                    {primarySteal && (!isShallow || !thumbSrc) && (
+                      <div
+                        className={`lens-accent-box border rounded-lg px-2.5 py-1.5 text-xs text-[var(--fg)] leading-snug ${
+                          isDeep ? 'line-clamp-3' : 'line-clamp-2'
+                        }`}
+                      >
                         <span className="font-semibold text-[var(--primary)]">{t.stealLabel}: </span>
                         <span>{primarySteal}</span>
                       </div>

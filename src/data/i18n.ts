@@ -5,6 +5,15 @@ export const I18N: Record<Lang, {
   brandSub: string;
   cmdTrigger: string;
   paces: { easy: string; stretch: string; deep: string };
+  paceHints: { easy: string; stretch: string; deep: string };
+  regionBtn: { cn: string; global: string };
+  regionHints: { cn: string; global: string };
+  cardKinds: { law: string; expansion: string; counter: string };
+  mediaTypes: Record<string, string>;
+  bridgeLabel: string;
+  anchorLawLabel: string;
+  derivePairBtn: string;
+  derivedPairNotice: string;
   langBtn: string;
   spaces: { browse: string; map: string; sparks: string; add: string };
   clusters: {
@@ -107,6 +116,27 @@ export const I18N: Record<Lang, {
     copied: string;
     resume: string;
     remove: string;
+    syncBtn: string;
+    syncTitle: string;
+    lastBackup: string;
+    neverBackedUp: string;
+    localFileTitle: string;
+    localFileDesc: string;
+    localFileBound: string;
+    bindFileBtn: string;
+    writeNowBtn: string;
+    unbindFileBtn: string;
+    localFileSaved: string;
+    webdavTitle: string;
+    webdavUrlPh: string;
+    webdavUserPh: string;
+    webdavPassPh: string;
+    webdavAuto: string;
+    webdavPush: string;
+    webdavPull: string;
+    webdavPushOk: string;
+    webdavPullOk: string;
+    webdavCorsHint: string;
   };
   palette: {
     tabSearch: string;
@@ -119,6 +149,8 @@ export const I18N: Record<Lang, {
     noMatch: string;
     clusterLabel: string;
     autoMatch: string;
+    deriveTwinLabel: string;
+    deriveTwinDesc: string;
     titlePh: string;
     bodyPh: string;
     createTextBtn: string;
@@ -147,8 +179,35 @@ export const I18N: Record<Lang, {
   zh: {
     brand: '透镜',
     brandSub: 'LENS',
-    cmdTrigger: '搜索概念、查公版库，或导入文件...',
-    paces: { easy: '轻松', stretch: '拓展中', deep: '深潜' },
+    cmdTrigger: '搜索概念、查免墙资源库，或导入文件...',
+    paces: { easy: '浅滩', stretch: '拓展', deep: '深潜' },
+    paceHints: {
+      easy: '浅滩 · 轻盈跨界扫图、博物馆艺术与感官直觉',
+      stretch: '拓展 · 跨学科同构映射与认知边界延伸',
+      deep: '深潜 · 底层规律公式、原典论文与边界反例'
+    },
+    regionBtn: { cn: '国内直连', global: '国际多语' },
+    regionHints: {
+      cn: '国内直连模式 · 已优先路由故宫/书格/科普中国/克利夫兰与大都会博物馆/OpenAlex 等免翻墙高质量资源',
+      global: '国际多语模式 · 已开启维基原典/Aeon/Quanta/e国宝/Gallica/J-STAGE/DOAJ 全网资源'
+    },
+    cardKinds: { law: '底层规律', expansion: '认知拓展', counter: '反面照镜' },
+    mediaTypes: {
+      website: '网站',
+      magazine: '杂志',
+      book: '书籍',
+      paper: '论文',
+      column: '专栏',
+      music: '音乐',
+      painting: '绘画',
+      video: '视频',
+      museum: '博物馆',
+      concept: '规律'
+    },
+    bridgeLabel: '同构桥',
+    anchorLawLabel: '锚定规律',
+    derivePairBtn: '派生规律+拓展卡',
+    derivedPairNotice: '已基于底层机制双生派生「底层规律卡 + 认知拓展卡」并锚定星图',
     langBtn: 'EN',
     spaces: { browse: '发现', map: '星图', sparks: '灵感', add: '记一条' },
     clusters: {
@@ -188,14 +247,14 @@ export const I18N: Record<Lang, {
     shortcuts: [
       ['Tab', '切换 发现 / 星图'],
       ['⌘K / Ctrl+K', '打开搜索与投喂'],
-      ['→ / Space', '下一条卡片'],
+      ['→ / Space', '下一条 / 全页换一批'],
       ['1 / 2 / 3', '发现 / 星图 / 灵感'],
       ['Esc', '收起对照卡或弹窗']
     ],
     statusLit: '已点亮',
     statusSaved: '本地离线自动保存',
     statusReset: '重置演示',
-    statusHints: 'Tab 星图 · ⌘K 搜索/导入 · → 下一条 · Esc 返回',
+    statusHints: 'Tab 星图 · ⌘K 搜索/导入 · → 换一批 · Esc 返回',
     bilingual: '双语',
     viewGrid: '10卡全屏',
     viewFocus: '单卡精读',
@@ -219,7 +278,7 @@ export const I18N: Record<Lang, {
     leapSameDim: '→ 同维度跨领域',
     fetchLive: '捞一条真实公版新知',
     fetchingLive: '正在过滤捞取...',
-    offlineHint: '当前离线或接口超时，已保持本地畅读',
+    offlineHint: '当前离线或接口超时，已保持本地高质量库畅读',
     sourceLink: '原出处 ↗',
     expandOrigin: '↓ 挖深源头',
     expandCross: '→ 跨界同构',
@@ -271,19 +330,42 @@ export const I18N: Record<Lang, {
       importOk: '已恢复本地备份',
       copied: '已复制',
       resume: '从这张继续探索 →',
-      remove: '移出'
+      remove: '移出',
+      syncBtn: '自动备份 / 同步',
+      syncTitle: '本地自动备份与 WebDAV 云同步',
+      lastBackup: '最近备份',
+      neverBackedUp: '尚未自动备份',
+      localFileTitle: '本地同步盘文件（免跨域）',
+      localFileDesc: '绑定 OneDrive / iCloud / 坚果云本地文件夹内的 JSON 文件，改动后自动覆盖备份。',
+      localFileBound: '已绑定文件',
+      bindFileBtn: '选择备份文件',
+      writeNowBtn: '立即写入',
+      unbindFileBtn: '解除绑定',
+      localFileSaved: '已写入同步文件',
+      webdavTitle: 'WebDAV 云同步（支持自建或开启跨域的网盘）',
+      webdavUrlPh: 'WebDAV 地址（如 https://dav.example.com/lens/）',
+      webdavUserPh: '用户名',
+      webdavPassPh: '应用密码',
+      webdavAuto: '每次改动后自动上传',
+      webdavPush: '上传云端',
+      webdavPull: '拉取合并',
+      webdavPushOk: '已上传到 WebDAV',
+      webdavPullOk: '已拉取并合并云端数据',
+      webdavCorsHint: '连接被拦截或失败：部分网盘不允许网页端直连跨域（CORS），建议改用左侧「本地同步盘文件」。'
     },
     palette: {
       tabSearch: '搜索 / 查公版库',
       tabCapture: '投喂新卡片',
-      searchPh: '输入关键词（支持本地秒搜，或点击下方查维基/博物馆/古腾堡）...',
+      searchPh: '输入关键词（支持本地秒搜，或点击下方查博物馆/开放论文库）...',
       onlineSearchBtn: '在公版库中搜索',
       searchingOnline: '正在过滤低质条目并查询...',
-      onlineSection: '公版知识源匹配（已过四道噪音过滤）',
+      onlineSection: '公版知识源匹配（已过机制置信度门控）',
       addOnlineCard: '收进视场',
       noMatch: '本地没有匹配卡片，可点上方查公版源，或切到「投喂新卡片」。',
       clusterLabel: '归入哪条底层机制？',
       autoMatch: '自动匹配',
+      deriveTwinLabel: '双生派生（同步生成「底层规律卡 + 认知拓展卡」）',
+      deriveTwinDesc: '自动抽提触发条件与作用算子为底层规律母卡，并强绑定生成跨界认知拓展卡',
       titlePh: '卡片标题（例如：地铁盲道凹凸纹理的触觉引导）',
       bodyPh: '简短描述或启发（2–3 句即可）...',
       createTextBtn: '生成机制卡片',
@@ -312,8 +394,35 @@ export const I18N: Record<Lang, {
   en: {
     brand: 'LENS',
     brandSub: 'PWA',
-    cmdTrigger: 'Search concepts, query public archives, or drop file...',
-    paces: { easy: 'Easy', stretch: 'Stretching', deep: 'Deep' },
+    cmdTrigger: 'Search concepts, query open archives, or drop file...',
+    paces: { easy: 'Shallow', stretch: 'Stretch', deep: 'Deep Dive' },
+    paceHints: {
+      easy: 'Shallow · Light cross-domain sweep, museum art & sensory intuition',
+      stretch: 'Stretch · Structural twins & cognitive boundary expansion',
+      deep: 'Deep Dive · Core law formulas, primary papers & counter-mirrors'
+    },
+    regionBtn: { cn: 'CN Direct', global: 'Global' },
+    regionHints: {
+      cn: 'CN Direct Mode · Prioritizing China-accessible museums, classical archives, OpenAlex & Crossref',
+      global: 'Global Multilingual Mode · Full access to Wikipedia, Wikisource, Aeon, Quanta, e-Museum, Gallica & DOAJ'
+    },
+    cardKinds: { law: 'Core Law', expansion: 'Expansion', counter: 'Counter-Mirror' },
+    mediaTypes: {
+      website: 'Web',
+      magazine: 'Magazine',
+      book: 'Book',
+      paper: 'Paper',
+      column: 'Column',
+      music: 'Music',
+      painting: 'Painting',
+      video: 'Video',
+      museum: 'Museum',
+      concept: 'Law'
+    },
+    bridgeLabel: 'Bridge',
+    anchorLawLabel: 'Anchored Law',
+    derivePairBtn: 'Derive Law + Expansion',
+    derivedPairNotice: 'Synthesized a tightly bound Core Law + Cognitive Expansion pair on the map',
     langBtn: '中文',
     spaces: { browse: 'Explore', map: 'Map', sparks: 'Sparks', add: 'Add' },
     clusters: {
@@ -353,19 +462,19 @@ export const I18N: Record<Lang, {
     shortcuts: [
       ['Tab', 'Toggle Explore / Map'],
       ['⌘K / Ctrl+K', 'Search & Capture'],
-      ['→ / Space', 'Next card'],
+      ['→ / Space', 'Next / Full-Page Shuffle'],
       ['1 / 2 / 3', 'Explore / Map / Sparks'],
       ['Esc', 'Close overlay or modal']
     ],
     statusLit: 'Lit',
     statusSaved: 'Saved offline locally',
     statusReset: 'Reset Demo',
-    statusHints: 'Tab Map · ⌘K Search/Drop · → Next · Esc Back',
+    statusHints: 'Tab Map · ⌘K Search/Drop · → Shuffle · Esc Back',
     bilingual: 'Bilingual',
     viewGrid: '10-Card Wall',
     viewFocus: 'Focus View',
     backToGrid: '← Back to 10-Card Wall',
-    shuffleBatch: 'Shuffle 10',
+    shuffleBatch: 'Shuffle All 10',
     openCard: 'Inspect',
     quickCompare: 'Compare',
     demoTags: { audio: 'Audio', interactive: 'Interactive', diagram: 'Diagram' },
@@ -384,7 +493,7 @@ export const I18N: Record<Lang, {
     leapSameDim: '→ Same Axis, New Field',
     fetchLive: 'Fetch Clean Public Knowledge',
     fetchingLive: 'Filtering & fetching...',
-    offlineHint: 'Offline or timed out—local cards ready',
+    offlineHint: 'Offline or timed out—curated local library ready',
     sourceLink: 'Source ↗',
     expandOrigin: '↓ Deeper Origin',
     expandCross: '→ Cross-Domain',
@@ -436,19 +545,42 @@ export const I18N: Record<Lang, {
       importOk: 'Backup restored',
       copied: 'Copied',
       resume: 'Explore from here →',
-      remove: 'Remove'
+      remove: 'Remove',
+      syncBtn: 'Auto-Backup / Sync',
+      syncTitle: 'Auto-Backup & WebDAV Cloud Sync',
+      lastBackup: 'Last backup',
+      neverBackedUp: 'No auto-backup yet',
+      localFileTitle: 'Local Cloud-Folder File (Zero-CORS)',
+      localFileDesc: 'Bind a JSON file inside OneDrive / iCloud / Dropbox; edits overwrite it automatically.',
+      localFileBound: 'Bound file',
+      bindFileBtn: 'Choose Backup File',
+      writeNowBtn: 'Write Now',
+      unbindFileBtn: 'Unbind',
+      localFileSaved: 'Backup written to file',
+      webdavTitle: 'WebDAV Cloud Sync',
+      webdavUrlPh: 'WebDAV URL (e.g. https://dav.example.com/lens/)',
+      webdavUserPh: 'Username',
+      webdavPassPh: 'App Password',
+      webdavAuto: 'Auto-upload on edits',
+      webdavPush: 'Upload',
+      webdavPull: 'Pull & Merge',
+      webdavPushOk: 'Uploaded to WebDAV',
+      webdavPullOk: 'Pulled & merged cloud vault',
+      webdavCorsHint: 'Blocked or failed: some WebDAV servers block browser CORS. Use Local Cloud-Folder File instead.'
     },
     palette: {
       tabSearch: 'Search / Public Archives',
       tabCapture: 'Drop New Card',
-      searchPh: 'Search local cards, or query Wikipedia / AIC Museum / Gutendex below...',
+      searchPh: 'Search local library, or query Museums & OpenAlex papers below...',
       onlineSearchBtn: 'Query Public Archives',
       searchingOnline: 'Filtering noise & searching...',
-      onlineSection: 'Clean Public Matches (4-Gate Filtered)',
+      onlineSection: 'Clean Public Matches (Mechanism-Gated)',
       addOnlineCard: 'Open Card',
       noMatch: 'No local match—query public archives above or create your own.',
       clusterLabel: 'Connect to mechanism cluster:',
       autoMatch: 'Auto-Match',
+      deriveTwinLabel: 'Dual Derive (Generate Core Law + Cognitive Expansion Pair)',
+      deriveTwinDesc: 'Distills trigger & operator into a Core Law anchor plus a linked Cognitive Expansion card',
       titlePh: 'Card title (e.g. Tactile paving bumps as sensory cue)',
       bodyPh: 'Short insight or observation (2–3 sentences)...',
       createTextBtn: 'Create Card',

@@ -10,16 +10,18 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import type { Lang, LensCard, ThemeMode } from '../types/lens';
+import type { Lang, LensCard, RegionMode, ThemeMode } from '../types/lens';
 import { I18N } from '../data/i18n';
 import type { AudioDemoKey } from '../services/audioEngine';
-import { fetchCardFullText, isAbstractOnlySource } from '../services/publicKnowledge';
+import { fetchCardFullText } from '../services/publicKnowledge';
+import { isAbstractOnlySource } from '../services/cardQuality';
 import { SensoryDemos } from './SensoryDemos';
 
 export interface FullTextReaderModalProps {
   card: LensCard | null;
   lang: Lang;
   theme: ThemeMode;
+  regionMode: RegionMode;
   isBookmarked: boolean;
   isSaved: boolean;
   initialProgress: number;
@@ -48,6 +50,7 @@ export const FullTextReaderModal: React.FC<FullTextReaderModalProps> = ({
   card,
   lang,
   theme,
+  regionMode,
   isBookmarked,
   isSaved,
   initialProgress,
@@ -100,7 +103,7 @@ export const FullTextReaderModal: React.FC<FullTextReaderModalProps> = ({
     setEmbedUrl(undefined);
     setResolvedSourceUrl(card.sourceUrl);
 
-    void fetchCardFullText(card, lang).then((res) => {
+    void fetchCardFullText(card, lang, regionMode).then((res) => {
       if (!active) return;
       setTranslatedText(res.text);
       setOriginalText(res.origText);
@@ -114,7 +117,7 @@ export const FullTextReaderModal: React.FC<FullTextReaderModalProps> = ({
     return () => {
       active = false;
     };
-  }, [card?.id, lang]);
+  }, [card?.id, lang, regionMode]);
 
   // Restore scroll position smoothly once content finishes loading
   useEffect(() => {

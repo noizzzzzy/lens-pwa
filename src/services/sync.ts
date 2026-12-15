@@ -178,6 +178,7 @@ export function mergeVaults(local: PersistedVault, remote: PersistedVault): Pers
   return {
     lang: local.lang,
     theme: local.theme,
+    regionMode: local.regionMode,
     pace: local.pace,
     exploredIds,
     savedSparks,

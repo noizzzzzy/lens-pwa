@@ -8,9 +8,14 @@ const NON_EN_LATIN_RE =
 export const TOC_TITLE_RE =
   /(^|[\s/·\-:：(（])(目[录錄]|卷目|[總总]目|Table of Contents|Contents|Index of|List of|Catalog(ue)?)\b/i;
 const TOC_LINE_RE =
-  /^(卷[一二三四五六七八九十百\d]+|第[一二三四五六七八九十百\d]+[卷回章节篇部]|[（(][一二三四五六七八九十\d]+[）)]|Chapter\s+[IVX\d]+|Book\s+[IVX\d]+|Part\s+[IVX\d]+|Section\s+\d+|目[录錄]|Contents|[\d一二三四五六七八九十]+[\.、]\s*\S{1,24})$/i;
+  /^(卷[一二三四五六七八九十百\d]+|第[一二三四五六七八九十百\d]+[卷回章节篇部]|[（(][一二三四五六七八九十百\d]+[）)]|Chapter\s+[IVX\d]+|Book\s+[IVX\d]+|Part\s+[IVX\d]+|Section\s+\d+|目[录錄]|Contents|[\d一二三四五六七八九十]+[\.、]\s*\S{1,24})$/i;
 const METADATA_LINE_RE =
   /^(Author|Authors|Themes|Subjects|Topics|Publisher\s*\/\s*Creator|Public-domain edition|Source|Journal|Venue|Publication|First published|Creator\s*\/\s*Publisher|Date)\s*:/i;
+
+const ACADEMIC_BOILERPLATE_RE =
+  /^(abstract|background|objective|purpose|introduction|summary|motivation)\s*[:：]\s*/i;
+const PAPER_LEADIN_RE =
+  /^(in this (paper|study|article|work|research),?\s*(we|the authors?)\s+(propose|present|investigate|examine|explore|analyze|study|introduce)\s+|this (paper|study|article)\s+(investigates|examines|presents|explores|analyzes|introduces)\s+)/i;
 
 function detectLangHint(text: string): Lang {
   const compact = text.replace(/\s+/g, '');
@@ -20,26 +25,27 @@ function detectLangHint(text: string): Lang {
   return cjkCount >= 4 || cjkCount / compact.length >= 0.15 ? 'zh' : 'en';
 }
 
-/**
- * Checks whether a URL is a valid HTTP(S) endpoint.
- */
+export function cleanAcademicProse(raw: string): string {
+  return raw
+    .replace(/\[\d+(?:\s*[-–,]\s*\d+)*\]/g, '')
+    .replace(/\((?:Fig\.|Figure|Table|Eq\.|Section)\s*\d+[a-z]?\)/gi, '')
+    .replace(ACADEMIC_BOILERPLATE_RE, '')
+    .replace(PAPER_LEADIN_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function isValidHttpUrl(url?: string): url is string {
   if (!url) return false;
   return /^https?:\/\/[^\s/$.?#].\S*$/i.test(url.trim());
 }
 
-/**
- * Detects fragments that end abruptly with an ellipsis or truncation marker.
- */
 export function isTruncatedFragment(text: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
   return /(\[\.{2,}\]|\(\s*truncated\s*\)|\.{3}|…|……)\s*$/i.test(clean);
 }
 
-/**
- * Preserves intact prose up to 650 chars, or trims cleanly at a sentence boundary without mid-sentence ellipsis.
- */
 export function trimToSentenceBoundary(text: string, maxChars = 520): string {
   const clean = text.trim();
   if (!clean) return '';
@@ -69,9 +75,6 @@ export function trimToSentenceBoundary(text: string, maxChars = 520): string {
   return (lastSpace > minCut ? head.slice(0, lastSpace) : head).trim();
 }
 
-/**
- * Ensures text is genuinely Chinese or readable English so untranslated third-language snippets are rejected.
- */
 export function isReadableZhOrEn(text: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
@@ -86,9 +89,6 @@ export function isReadableZhOrEn(text: string): boolean {
   return enMatches.length >= 2;
 }
 
-/**
- * Detects directory/table-of-contents pages or metadata-only catalog stubs with no real reading content.
- */
 export function isTocOrCatalogText(title: string, text: string): boolean {
   const cleanTitle = title.trim();
   const cleanText = text.trim();
@@ -104,7 +104,7 @@ export function isTocOrCatalogText(title: string, text: string): boolean {
     .filter((l) => !METADATA_LINE_RE.test(l) && !/^Public-domain edition\b/i.test(l))
     .join(' ')
     .trim();
-  if (proseAfterMetadata.length < 80) return true;
+  if (proseAfterMetadata.length < 95) return true;
 
   const tocLineCount = lines.filter((l) => TOC_LINE_RE.test(l)).length;
   if (tocLineCount >= 4) return true;
@@ -119,16 +119,14 @@ export function isTocOrCatalogText(title: string, text: string): boolean {
   return false;
 }
 
-/**
- * Identifies academic abstract-only sources whose full paper lives on an external publisher page.
- */
 export function isAbstractOnlySource(sourceKind?: PublicSourceKind): boolean {
   return sourceKind === 'doaj' || sourceKind === 'crossref' || sourceKind === 'openalex';
 }
 
-/**
- * Checks whether a live public card has a valid source URL, non-truncated body/fullText, and real non-catalog prose.
- */
+export function isMuseumSource(sourceKind?: PublicSourceKind): boolean {
+  return sourceKind === 'artic' || sourceKind === 'cleveland' || sourceKind === 'met';
+}
+
 export function isCompleteLiveCard(card: LensCard): boolean {
   if (!card.isLivePublic) return true;
   if (!isValidHttpUrl(card.sourceUrl)) return false;
@@ -137,11 +135,11 @@ export function isCompleteLiveCard(card: LensCard): boolean {
   const fullBody = (card.fullText_en || card.fullText_zh || '').trim();
   const bodyPrimary = (card.body_zh || '').trim();
   const bodyAlt = (card.body_en || '').trim();
-  const minLen = card.sourceKind === 'artic' ? 60 : 120;
+  const minLen = isMuseumSource(card.sourceKind) ? 65 : 130;
   const maxBodyLen = Math.max(bodyPrimary.length, bodyAlt.length, fullBody.length);
   if (maxBodyLen < minLen) return false;
 
-  if (card.sourceKind !== 'artic') {
+  if (!isMuseumSource(card.sourceKind)) {
     const checkZh = bodyPrimary ? isTocOrCatalogText(card.title_zh, bodyPrimary) : false;
     const checkEn = bodyAlt ? isTocOrCatalogText(card.title_en, bodyAlt) : false;
     if (checkZh || (checkEn && !fullBody)) return false;
